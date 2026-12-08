@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Vendor build artifacts (openEMS shared libs, object files, etc.)
+simsuite/vendor/openems/lib/*.so
+simsuite/vendor/openems/lib/*.so.*
+simsuite/vendor/openems/lib/*.dylib
+simsuite/vendor/openems/lib/python*/
+simsuite/vendor/openems/bin/
+simsuite/vendor/openems/include/
+simsuite/vendor/openems/share/
+
+# But keep the directory itself and any README
+!simsuite/vendor/openems/.keep
+!simsuite/vendor/openems/README.md
+
+# Simulation output
+/tmp/simsuite_openems*
+
+# Build / packaging outputs
+dist/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# C++ extension build artifacts
+simsuite/pi/native/_build/
+*.so
+*.o
+a.out

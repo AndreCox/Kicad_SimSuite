@@ -1,0 +1,121 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "kicad-simsuite"
+version = "0.1.0"
+description = "PCB Simulation Suite for KiCad: DC IR Drop, Signal Integrity, and EM Field Analysis"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "KiCad SimSuite Team"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
+
+dependencies = [
+    # KiCad IPC
+    "kicad-python>=0.7.0",
+
+    # Core numerics
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "shapely>=2.0",
+
+    # Signal Integrity
+    "scikit-rf>=1.0",
+
+    # Field visualization
+    "h5py>=3.0",
+    "vtk>=9.0",
+
+    # GUI
+    "wxPython>=4.2",
+
+    # Data handling
+    "matplotlib>=3.7",
+
+    # Protocol / IPC
+    "pynng>=0.9.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-benchmark>=4.0",
+    "pytest-xdist>=3.0",
+    "ruff>=0.4.0",
+    "mypy>=1.10",
+]
+openems = [
+    # openEMS must be built from source — see scripts/build_openems.py
+]
+
+[project.scripts]
+simsuite = "simsuite.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["simsuite*"]
+
+# ---- Ruff linter config ----
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "N",    # pep8-naming
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "RUF",  # ruff-specific
+]
+ignore = [
+    "E501",  # line length (handled by formatter)
+    "B905",  # strict zip (too noisy for numpy code)
+    "SIM108",  # ternary preference (subjective)
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["simsuite"]
+
+# ---- Pytest config ----
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "benchmark: marks benchmark tests",
+]
+filterwarnings = [
+    "ignore::RuntimeWarning:simsuite.pi.mesher",
+]
+
+# ---- MyPy config ----
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "shapely.*",
+    "matplotlib.*",
+    "wx.*",
+    "vtk.*",
+    "scikit_rf.*",
+    "h5py.*",
+    "kipy.*",
+]
+ignore_missing_imports = true

@@ -1,0 +1,424 @@
+"""Unified electromagnetic simulation panel.
+
+Provides a streamlined workflow for:
+  1. Selecting traces / nets on the current board
+  2. Choosing simulation type (S-parameters, 3D fields, current sensor)
+  3. Running the solver (openEMS FDTD or analytical fallback)
+  4. Visualising results (field slices, S-parameters, sensor outputs)
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import wx
+import numpy as np
+
+from simsuite.core.board import BoardData, NM_TO_MM
+from simsuite.si.trace_extractor import TraceExtractor, TraceNet
+from simsuite.si.stackup import build_stackup
+from simsuite.si.openems_bridge import OpenEMSProject, OpenEMSConfig
+from simsuite.app.config import config as app_config
+from simsuite.app.field_calculator import (
+    SensorRegion, CurrentSensorResult,
+    compute_b_field_from_current,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class EMSimulationPanel(wx.Panel):
+    """Unified EM simulation setup + results panel."""
+
+    SIM_MODES = [
+        "Trace Impedance / S-Parameters",
+        "3D Field Solver (FDTD)",
+        "Coreless Current Sensor",
+    ]
+
+    def __init__(self, parent, plugin):
+        super().__init__(parent)
+        self._plugin = plugin
+        self._board: BoardData | None = None
+        self._extractor: TraceExtractor | None = None
+        self._selected_nets: list[str] = []
+
+        vbox = wx.BoxSizer(wx.VERTICAL)
+
+        # ── Toolbar ──
+        tb = wx.BoxSizer(wx.HORIZONTAL)
+
+        tb.Add(wx.StaticText(self, label="Simulation:"), 0,
+               wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self._mode_choice = wx.Choice(self, choices=self.SIM_MODES)
+        self._mode_choice.SetSelection(0)
+        tb.Add(self._mode_choice, 0, wx.RIGHT, 12)
+
+        btn_refresh = wx.Button(self, label="Refresh Nets")
+        btn_refresh.Bind(wx.EVT_BUTTON, self._on_refresh_nets)
+        tb.Add(btn_refresh, 0, wx.RIGHT, 4)
+
+        self._btn_solve = wx.Button(self, label="Run Simulation")
+        self._btn_solve.Bind(wx.EVT_BUTTON, self._on_run)
+        self._btn_solve.Disable()
+        tb.Add(self._btn_solve, 0, wx.RIGHT, 4)
+
+        self._openems_indicator = wx.StaticText(self, label="")
+        self._update_openems_indicator()
+        tb.Add(self._openems_indicator, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+
+        vbox.Add(tb, 0, wx.ALL | wx.EXPAND, 6)
+
+        # ── Splitter: left = setup, right = results ──
+        splitter = wx.SplitterWindow(self, style=wx.SP_LIVE_UPDATE)
+        splitter.SetMinimumPaneSize(250)
+
+        # Left side: net selection + parameters
+        left = wx.Panel(splitter)
+        left_sizer = wx.BoxSizer(wx.VERTICAL)
+
+        left_sizer.Add(wx.StaticText(left, label="Traces / Nets"), 0, wx.ALL, 4)
+        self._net_list = wx.CheckListBox(left)
+        self._net_list.Bind(wx.EVT_CHECKLISTBOX, self._on_net_toggled)
+        left_sizer.Add(self._net_list, 1, wx.ALL | wx.EXPAND, 4)
+
+        # Simulation parameters
+        params_box = wx.StaticBox(left, label="Parameters")
+        params_sizer = wx.StaticBoxSizer(params_box, wx.VERTICAL)
+
+        ps = wx.FlexGridSizer(3, 2, 4, 8)
+        ps.Add(wx.StaticText(left, label="Max Freq (GHz):"))
+        self._freq_ctrl = wx.SpinCtrlDouble(left, min=0.1, max=100, initial=10, inc=0.5)
+        ps.Add(self._freq_ctrl)
+        ps.Add(wx.StaticText(left, label="Resolution (mm):"))
+        self._res_ctrl = wx.SpinCtrlDouble(left, min=0.1, max=5, initial=0.5, inc=0.1)
+        ps.Add(self._res_ctrl)
+
+        # Current sensor specific
+        ps.Add(wx.StaticText(left, label="Sensor Offset (mm):"))
+        self._sensor_offset_ctrl = wx.SpinCtrlDouble(left, min=0.1, max=50, initial=2.0, inc=0.5)
+        ps.Add(self._sensor_offset_ctrl)
+
+        params_sizer.Add(ps, 0, wx.ALL | wx.EXPAND, 4)
+        left_sizer.Add(params_sizer, 0, wx.ALL | wx.EXPAND, 4)
+
+        # Info
+        self._info_text = wx.TextCtrl(
+            left, style=wx.TE_MULTILINE | wx.TE_READONLY, size=(-1, 100),
+        )
+        left_sizer.Add(wx.StaticText(left, label="Status"), 0, wx.LEFT | wx.TOP, 4)
+        left_sizer.Add(self._info_text, 0, wx.ALL | wx.EXPAND, 4)
+
+        left.SetSizer(left_sizer)
+
+        # Right side: results notebook
+        right = wx.Panel(splitter)
+        right_sizer = wx.BoxSizer(wx.VERTICAL)
+
+        self._results_nb = wx.Notebook(right)
+
+        # Results text panel
+        self._results_text = wx.TextCtrl(
+            self._results_nb,
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_BESTWRAP,
+        )
+        self._results_nb.AddPage(self._results_text, "Results")
+
+        # Sensor results panel
+        self._sensor_text = wx.TextCtrl(
+            self._results_nb,
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_BESTWRAP,
+        )
+        self._results_nb.AddPage(self._sensor_text, "Sensor Data")
+
+        right_sizer.Add(self._results_nb, 1, wx.ALL | wx.EXPAND, 4)
+        right.SetSizer(right_sizer)
+
+        splitter.SplitVertically(left, right, 300)
+        vbox.Add(splitter, 1, wx.ALL | wx.EXPAND, 4)
+
+        self.SetSizer(vbox)
+        self._log("EM Simulation Panel — ready.\n")
+        if not app_config.openems_available:
+            self._log("openEMS not detected. Analytical models available.\n")
+            self._log(f"  Install: export OPENEMS_PREFIX=<path>\n")
+
+    def _update_openems_indicator(self):
+        if app_config.openems_available:
+            if app_config.openems_is_vendor:
+                self._openems_indicator.SetLabel("openEMS ✓ (bundled)")
+            else:
+                self._openems_indicator.SetLabel("openEMS ✓")
+            self._openems_indicator.SetForegroundColour(wx.Colour(0, 128, 0))
+        else:
+            self._openems_indicator.SetLabel("openEMS ✗ (analytical only)")
+            self._openems_indicator.SetForegroundColour(wx.Colour(200, 0, 0))
+
+    def _log(self, msg: str):
+        self._results_text.AppendText(msg)
+        self._results_text.ShowPosition(self._results_text.GetLastPosition())
+
+    def on_board_changed(self):
+        self._board = self._plugin.board if self._plugin else None
+        self._extractor = None
+        self._selected_nets = []
+        self._net_list.Clear()
+        if self._board:
+            self._on_refresh_nets(None)
+
+    def _on_refresh_nets(self, event):
+        if not self._board:
+            return
+        self._extractor = TraceExtractor(self._board)
+        signal_nets = self._extractor.extract_signal_nets()
+        self._net_list.Clear()
+        for net in signal_nets:
+            self._net_list.Append(net)
+        self._log(f"Found {len(signal_nets)} signal nets.\n")
+
+    def _on_net_toggled(self, event):
+        self._selected_nets = [
+            self._net_list.GetString(i)
+            for i in range(self._net_list.Count)
+            if self._net_list.IsChecked(i)
+        ]
+        self._btn_solve.Enable(len(self._selected_nets) > 0)
+
+    def _on_run(self, event):
+        if not self._selected_nets:
+            return
+
+        mode_idx = self._mode_choice.GetSelection()
+        self._btn_solve.Disable()
+        self._btn_solve.SetLabel("Running...")
+
+        def _worker():
+            try:
+                if mode_idx == 0:
+                    self._run_s_params()
+                elif mode_idx == 1:
+                    self._run_3d_field()
+                elif mode_idx == 2:
+                    self._run_current_sensor()
+            except Exception as e:
+                logger.exception("Simulation failed")
+                wx.CallAfter(self._log, f"ERROR: {e}\n")
+            finally:
+                wx.CallAfter(self._btn_solve.Enable)
+                wx.CallAfter(self._btn_solve.SetLabel, "Run Simulation")
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+
+    # ── S-Parameters (existing microstrip workflow, streamlined) ──
+
+    def _run_s_params(self):
+        wx.CallAfter(self._log, "\n=== S-Parameter Simulation ===\n")
+        freq_ghz = self._freq_ctrl.GetValue()
+        res = self._res_ctrl.GetValue()
+
+        stackup = build_stackup(self._board)
+        sub_h = stackup.layers[0].thickness_mm if stackup and stackup.layers else 0.8
+
+        for net_name in self._selected_nets:
+            net = self._extractor.get_net(net_name)
+            if not net.segments:
+                continue
+            w = net.avg_width_mm or 0.3
+            wx.CallAfter(self._log, f"  {net_name}: {net.total_length_mm:.1f}mm, w={w:.3f}mm\n")
+
+        wx.CallAfter(self._log, f"  Substrate h={sub_h}mm, Freq={freq_ghz}GHz\n")
+
+        if not app_config.openems_available:
+            wx.CallAfter(self._log,
+                "openEMS not available — showing analytical estimates.\n")
+            # Use analytical crosstalk results
+            from simsuite.si.crosstalk import CrosstalkAnalyzer
+            xt = CrosstalkAnalyzer()
+            nets = [self._extractor.get_net(n) for n in self._selected_nets]
+            for i, net_a in enumerate(nets):
+                for net_b in nets[i + 1:]:
+                    common = net_a.layers & net_b.layers
+                    if not common:
+                        continue
+                    pairs = self._extractor.find_coupled_pairs([net_a.net_name, net_b.net_name])
+                    if pairs:
+                        p = pairs[0]
+                        spacing = p.spacing_mm or 0.3
+                        w = net_a.avg_width_mm or 0.3
+                        result = xt.analyze_coupled_microstrip(
+                            width_mm=w, spacing_mm=spacing,
+                            height_mm=sub_h, length_mm=p.coupling_length_mm,
+                        )
+                        wx.CallAfter(self._log,
+                            f"  {net_a.net_name} ↔ {net_b.net_name}: "
+                            f"Z0={result.z0_single_ohms:.1f}Ω, "
+                            f"NEXT={result.next_db:.1f}dB\n")
+            wx.CallAfter(self._log, "Done. Install openEMS for full FDTD S-parameters.\n")
+            return
+
+        # Full openEMS via subprocess script
+        cfg = OpenEMSConfig(fdtd_resolution=res, max_freq_ghz=freq_ghz)
+        project = OpenEMSProject(cfg)
+        project.set_stackup(stackup)
+        bounds = self._board.board_bounds_mm()
+        project.set_board_bounds(*bounds)
+
+        # Layer mapping — use first copper layer at substrate top
+        layer_to_z: dict[int, float] = {}
+        if stackup.layers:
+            z = 0.0
+            for d in stackup.layers:
+                z += d.thickness_mm
+            for cl in self._board.copper_layers:
+                layer_to_z[cl.id] = z
+        else:
+            for cl in self._board.copper_layers:
+                layer_to_z[cl.id] = sub_h
+
+        # Add ground plane on first copper layer
+        if self._board.copper_layers:
+            project.add_ground_plane(self._board.copper_layers[0].id, layer_to_z)
+
+        for net_name in self._selected_nets:
+            net = self._extractor.get_net(net_name)
+            if net.segments:
+                project.add_microstrip_trace(net, layer_to_z)
+                project.add_trace_ports(net)
+
+        wx.CallAfter(self._log, f"  Running openEMS ({len(self._selected_nets)} nets)...\n")
+
+        sim_path = '/tmp/simsuite_openems_em'
+        result = project.run(sim_path=sim_path, timeout=900)
+        self._plugin._si_sim_path = sim_path
+
+        if result.success:
+            wx.CallAfter(self._log, "  Simulation completed.\n")
+            if result.touchstone_path:
+                wx.CallAfter(self._log, f"  Touchstone: {result.touchstone_path}\n")
+        else:
+            wx.CallAfter(self._log, f"  Simulation failed.\n")
+            if result.stderr:
+                wx.CallAfter(self._log, result.stderr[-1000:] + "\n")
+
+    # ── 3D Field Solver ──
+
+    def _run_3d_field(self):
+        wx.CallAfter(self._log, "\n=== 3D Field Solver ===\n")
+
+        if not app_config.openems_available:
+            wx.CallAfter(self._log,
+                "openEMS not available — generating analytical field data.\n")
+            self._run_analytical_fields()
+            return
+
+        # TODO: Full 3D FDTD mesh + solve via openEMS Python bindings
+        # For now, use the script-based approach with field dumps
+        wx.CallAfter(self._log, "Generating full 3D FDTD simulation...\n")
+        self._run_s_params()  # Reuse existing microscript workflow for trace fields
+
+    def _run_analytical_fields(self):
+        """Compute analytical B-fields around selected traces."""
+        for net_name in self._selected_nets:
+            net = self._extractor.get_net(net_name)
+            if not net.segments:
+                continue
+
+            w = net.avg_width_mm or 0.3
+            wx.CallAfter(self._log, f"\n--- {net_name} ---\n")
+            wx.CallAfter(self._log, f"  Length: {net.total_length_mm:.1f}mm, Width: {w:.3f}mm\n")
+
+            # Assume 1A for field shape analysis
+            sensor = SensorRegion(
+                name=f"{net_name}_sensor",
+                x_min=-5, x_max=5,
+                y_min=-5, y_max=5,
+                z_min=0, z_max=1,
+            )
+            trace_z = 0.0  # top layer
+            current_a = 1.0
+
+            result = compute_b_field_from_current(
+                mesh_x=np.linspace(-10, 10, 200),
+                mesh_y=np.linspace(-10, 10, 200),
+                mesh_z=np.linspace(0, 2, 50),
+                current_a=current_a,
+                trace_points=[seg.start_mm for seg in net.segments] + [net.segments[-1].end_mm],
+                trace_z_mm=trace_z,
+                trace_width_mm=w,
+                sensor_region=sensor,
+            )
+            result.trace_net_name = net_name
+            wx.CallAfter(self._log,
+                f"  B-field at 5mm: {result.b_center_mt:.3f} mT (at 1A)\n")
+            wx.CallAfter(self._log,
+                f"  Mutual inductance: {result.mutual_inductance_nh:.1f} nH\n")
+
+    # ── Coreless Current Sensor ──
+
+    def _run_current_sensor(self):
+        wx.CallAfter(self._log, "\n=== Coreless Current Sensor ===\n")
+        wx.CallAfter(self._log,
+            f"  Nets: {', '.join(self._selected_nets)}\n")
+        wx.CallAfter(self._log,
+            f"  Sensor offset: {self._sensor_offset_ctrl.GetValue()}mm\n")
+
+        from simsuite.pi.power_tree import PowerTreeDetector
+        detector = PowerTreeDetector(self._board)
+        rails = detector.scan()
+
+        for net_name in self._selected_nets:
+            rail = next((r for r in rails if r.net_name == net_name), None)
+            net = self._extractor.get_net(net_name)
+            if not net.segments:
+                continue
+
+            # Determine current from PI solver or default
+            current_a = 1.0
+            if rail and rail.sources:
+                current_a = rail.sources[0].current_a if hasattr(rail.sources[0], 'current_a') else 1.0
+
+            wx.CallAfter(self._log, f"\n--- Sensor for {net_name} ---\n")
+            wx.CallAfter(self._log, f"  Current: {current_a:.3f}A\n")
+            wx.CallAfter(self._log, f"  Trace length: {net.total_length_mm:.1f}mm\n")
+
+            # Compute analytical B-field and sensor results
+            offset = self._sensor_offset_ctrl.GetValue()
+            sensor = SensorRegion(
+                name=f"{net_name}_hall_sensor",
+                x_min=-2, x_max=2,
+                y_min=-2, y_max=2,
+                z_min=offset - 0.5, z_max=offset + 0.5,
+                axis="z",
+            )
+            trace_z = 0.0
+
+            result = compute_b_field_from_current(
+                mesh_x=np.linspace(-10, 10, 200),
+                mesh_y=np.linspace(-10, 10, 200),
+                mesh_z=np.linspace(0, 10, 100),
+                current_a=current_a,
+                trace_points=[seg.start_mm for seg in net.segments] + [net.segments[-1].end_mm],
+                trace_z_mm=trace_z,
+                trace_width_mm=net.avg_width_mm or 0.3,
+                sensor_region=sensor,
+            )
+            result.trace_net_name = net_name
+
+            wx.CallAfter(self._log,
+                f"  B-field at sensor: {result.b_center_mt:.3f} mT\n")
+            wx.CallAfter(self._log,
+                f"  Flux density: avg={result.flux_density_avg_mt:.3f} mT, "
+                f"max={result.flux_density_max_mt:.3f} mT\n")
+            wx.CallAfter(self._log,
+                f"  Mutual inductance: {result.mutual_inductance_nh:.2f} nH\n")
+            wx.CallAfter(self._log,
+                f"  Skin depth (@1MHz): {result.skin_depth_um:.1f} µm\n")
+
+            # Sensor output voltage estimate (Hall sensor: Vh = Kh * I * B)
+            kh_typical = 0.01  #典型 Hall coefficient V/(A·T)
+            v_hall = kh_typical * current_a * (result.b_center_mt * 1e-3)  # T
+            wx.CallAfter(self._log,
+                f"  Hall output (est.): {v_hall*1e6:.2f} µV\n")
+
+        wx.CallAfter(self._log, "\nDone.\n")

@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Build openEMS + CSXCAD from source and install into the vendor bundle.
+
+This is the "Phase 2" build script: compile openEMS and CSXCAD from source
+and install directly into simsuite/vendor/openems/ so the plugin ships with
+zero-setup EM simulation support.
+
+Usage:
+  python3 scripts/build_openems.py [--clean] [--openems-version 0.0.36] [--csxcad-version 0.6.2]
+
+Requirements (Fedora 43):  sudo dnf install cmake gcc-c++ boost-devel hdf5-devel \
+    vtk-devel pugixml-devel rapidjson-devel fparser-devel python3-dev
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+#  Configuration
+# ---------------------------------------------------------------------------
+
+SCRIPT_DIR = Path(__file__).resolve().parent            # .../scripts/
+PROJECT_DIR = SCRIPT_DIR.parent                          # repo root
+SUITE_DIR = PROJECT_DIR / "simsuite"
+VENDOR_DIR = SUITE_DIR / "vendor" / "openems"
+
+DEFAULT_OPENEMS_VERSION = "0.0.36"
+DEFAULT_CSXCAD_VERSION = "0.6.2"
+DEFAULT_BUILD_DIR = Path("/tmp/openems-build-src")
+
+log = logging.getLogger("build_openems")
+
+
+# ---------------------------------------------------------------------------
+#  Prerequisite checks
+# ---------------------------------------------------------------------------
+
+def check_prerequisites() -> list[str]:
+    """Return list of missing prerequisites (empty = all good)."""
+    missing: list[str] = []
+
+    for cmd in ("git", "cmake", "g++", "python3"):
+        if not shutil.which(cmd):
+            missing.append(f"command not found: {cmd}")
+
+    # Python headers
+    import sysconfig
+    inc = Path(sysconfig.get_path("include"))
+    if not (inc / "Python.h").exists():
+        missing.append(f"Python headers not found ({inc}/Python.h) — install python3-devel")
+
+    # C++ library headers (best-effort; not every one is strictly required)
+    header_checks = [
+        ("/usr/include/boost/version.hpp",           "boost-devel"),
+        ("/usr/include/hdf5.h",                      "hdf5-devel"),
+        ("/usr/include/vtk-9.2/vtkSmartPointer.h",   "vtk-devel"),
+        ("/usr/include/pugixml.hpp",                 "pugixml-devel"),
+        ("/usr/include/fparser.hh",                  "fparser-devel"),
+    ]
+    header_checks.append(
+        ("/usr/include/rapidjson/rapidjson.h",       "rapidjson-devel"),
+    )
+
+    for header, pkg in header_checks:
+        if not Path(header).exists():
+            # Some systems install headers to slightly different paths
+            import glob
+            alt = glob.glob(header.replace(".hpp", "*.hpp").replace(".h", "*.h").replace("*", "**/*"), recursive=True)
+            if not alt:
+                missing.append(f"header not found: {header} — install {pkg}")
+
+    return missing
+
+
+# ---------------------------------------------------------------------------
+#  Subprocess helpers
+# ---------------------------------------------------------------------------
+
+def run(cmd: list[str], *, cwd: Path, env: dict | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    """Run a command, streaming output to the log."""
+    log.info("  $ %s", " ".join(str(c) for c in cmd))
+    merged_env = os.environ.copy()
+    if env:
+        merged_env.update(env)
+
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        env=merged_env,
+        capture_output=True,
+        text=True,
+    )
+    if proc.stdout:
+        for line in proc.stdout.rstrip().splitlines():
+            log.info("    %s", line)
+    if proc.stderr:
+        for line in proc.stderr.rstrip().splitlines():
+            log.warning("    %s", line)
+    if check and proc.returncode != 0:
+        raise SystemExit(
+            f"Command failed (exit {proc.returncode}): {' '.join(str(c) for c in cmd)}\n"
+            f"  cwd: {cwd}\n"
+            f"  stderr tail:\n{textwrap.indent(proc.stderr[-2000:], '    ')}"
+        )
+    return proc
+
+
+# ---------------------------------------------------------------------------
+#  Build stages
+# ---------------------------------------------------------------------------
+
+def clone_or_update(repo_url: str, tag: str, dest: Path) -> None:
+    """Shallow-clone or fetch a git repo at the given tag."""
+    if (dest / ".git").is_dir():
+        log.info("Updating existing clone: %s", dest)
+        run(["git", "fetch", "--tags", "--depth", "1", "origin", tag], cwd=dest)
+        run(["git", "checkout", tag], cwd=dest)
+    else:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        run([
+            "git", "clone", "--depth", "1", "--branch", tag,
+            repo_url, str(dest),
+        ], cwd=dest.parent)
+
+
+def build_csxcad(version: str, build_dir: Path, install_prefix: Path, nproc: int) -> None:
+    """Clone, configure, build, and install CSXCAD."""
+    src = build_dir / "CSXCAD"
+    clone_or_update(
+        f"https://github.com/thliebig/CSXCAD.git",
+        f"v{version}",
+        src,
+    )
+
+    bld = src / "build"
+    bld.mkdir(exist_ok=True)
+
+    py_exe = sys.executable
+    run([
+        "cmake", "..",
+        "-DCMAKE_BUILD_TYPE=Release",
+        f"-DCMAKE_INSTALL_PREFIX={install_prefix}",
+        "-DENABLE_PYTHON=ON",
+        f"-DPYTHON_EXECUTABLE={py_exe}",
+    ], cwd=bld)
+
+    run(["make", f"-j{nproc}"], cwd=bld)
+    run(["make", "install"], cwd=bld)
+    log.info("CSXCAD installed → %s", install_prefix)
+
+
+def build_openems(version: str, build_dir: Path, install_prefix: Path, csxcad_cmake_dir: str, nproc: int) -> None:
+    """Clone, configure, build, and install openEMS."""
+    src = build_dir / "openEMS"
+    clone_or_update(
+        f"https://github.com/thliebig/openEMS.git",
+        f"v{version}",
+        src,
+    )
+
+    bld = src / "build"
+    bld.mkdir(exist_ok=True)
+
+    # Let openEMS find CSXCAD via its cmake config
+    env = {
+        "PKG_CONFIG_PATH": f"{install_prefix}/lib/pkgconfig:{os.environ.get('PKG_CONFIG_PATH', '')}",
+        "LD_LIBRARY_PATH": f"{install_prefix}/lib:{os.environ.get('LD_LIBRARY_PATH', '')}",
+        "CMAKE_PREFIX_PATH": str(install_prefix),
+    }
+
+    run([
+        "cmake", "..",
+        "-DCMAKE_BUILD_TYPE=Release",
+        f"-DCMAKE_INSTALL_PREFIX={install_prefix}",
+        "-DENABLE_PYTHON=ON",
+        f"-DPYTHON_EXECUTABLE={sys.executable}",
+        f"-DCSXCAD_DIR={csxcad_cmake_dir}",
+    ], cwd=bld, env=env)
+
+    run(["make", f"-j{nproc}"], cwd=bld)
+    run(["make", "install"], cwd=bld)
+    log.info("openEMS installed → %s", install_prefix)
+
+
+# ---------------------------------------------------------------------------
+#  Verification
+# ---------------------------------------------------------------------------
+
+def verify_install(prefix: Path) -> bool:
+    """Try importing openEMS and CSXCAD with the given prefix on sys.path."""
+    # Temporarily modify sys.path for this check
+    lib = str(prefix / "lib")
+    saved_path = sys.path.copy()
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+
+    # Also set LD for the dlopen
+    ld_key = "LD_LIBRARY_PATH"
+    cur_ld = os.environ.get(ld_key, "")
+    if lib not in cur_ld.split(os.pathsep):
+        os.environ[ld_key] = f"{lib}:{cur_ld}" if cur_ld else lib
+
+    # Find site-packages directory
+    py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    sp_candidates = [
+        prefix / "lib" / py_tag / "site-packages",
+        *(prefix / "lib").glob("python*/site-packages"),
+    ]
+    sp_dir: Path | None = None
+    for c in sp_candidates:
+        if c.is_dir():
+            sp_dir = c
+            break
+
+    if sp_dir and str(sp_dir) not in sys.path:
+        sys.path.insert(0, str(sp_dir))
+
+    try:
+        # Force re-import
+        for mod_name in list(sys.modules):
+            if "openEMS" in mod_name or "CSXCAD" in mod_name:
+                del sys.modules[mod_name]
+
+        import openEMS
+        import CSXCAD
+        log.info("✓ openEMS imported successfully (versionDir=%s)", getattr(openEMS, "versionDir", "N/A"))
+        log.info("✓ CSXCAD imported successfully")
+        return True
+    except ImportError as e:
+        log.error("✗ Import failed: %s", e)
+        return False
+    finally:
+        sys.path[:] = saved_path
+
+
+# ---------------------------------------------------------------------------
+#  Main
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Build openEMS + CSXCAD into the vendor bundle",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--openems-version", default=DEFAULT_OPENEMS_VERSION)
+    parser.add_argument("--csxcad-version", default=DEFAULT_CSXCAD_VERSION)
+    parser.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD_DIR)
+    parser.add_argument("--clean", action="store_true",
+                        help="Wipe vendor dir + build dir before starting")
+    parser.add_argument("--nproc", type=int, default=os.cpu_count() or 4)
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s  %(levelname)-7s  %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+    log.info("=" * 60)
+    log.info("Build openEMS v%s + CSXCAD v%s → %s",
+             args.openems_version, args.csxcad_version, VENDOR_DIR)
+    log.info("=" * 60)
+
+    # 1. Prerequisites
+    log.info("")
+    log.info("--- Checking prerequisites ---")
+    missing = check_prerequisites()
+    if missing:
+        for m in missing:
+            log.error("  MISSING: %s", m)
+        log.error("")
+        log.error("Install missing deps on Fedora:")
+        log.error("  sudo dnf install git cmake gcc-c++ boost-devel hdf5-devel \\")
+        log.error("                   vtk-devel pugixml-devel rapidjson-devel \\")
+        log.error("                   fparser-devel python3-devel")
+        raise SystemExit(1)
+    log.info("  All prerequisites found ✓")
+
+    # 2. Clean (optional)
+    if args.clean:
+        log.info("")
+        log.info("--- Cleaning ---")
+        if VENDOR_DIR.exists():
+            shutil.rmtree(VENDOR_DIR)
+            log.info("  Removed %s", VENDOR_DIR)
+        if args.build_dir.exists():
+            shutil.rmtree(args.build_dir)
+            log.info("  Removed %s", args.build_dir)
+
+    VENDOR_DIR.mkdir(parents=True, exist_ok=True)
+    args.build_dir.mkdir(parents=True, exist_ok=True)
+
+    # 3. Build CSXCAD
+    log.info("")
+    log.info("--- Building CSXCAD v%s ---", args.csxcad_version)
+    build_csxcad(args.csxcad_version, args.build_dir, VENDOR_DIR, args.nproc)
+
+    # 4. Build openEMS (find CSXCAD cmake config in the vendor prefix it was installed to)
+    csxcad_cmake = VENDOR_DIR / "lib" / "cmake" / "csxcad"
+    if not csxcad_cmake.is_dir():
+        # Some versions install it under lib64
+        csxcad_cmake = VENDOR_DIR / "lib64" / "cmake" / "csxcad"
+
+    log.info("")
+    log.info("--- Building openEMS v%s ---", args.openems_version)
+    build_openems(
+        args.openems_version, args.build_dir, VENDOR_DIR,
+        str(csxcad_cmake), args.nproc,
+    )
+
+    # 5. Verification
+    log.info("")
+    log.info("--- Verification ---")
+    if verify_install(VENDOR_DIR):
+        log.info("")
+        log.info("=" * 60)
+        log.info("SUCCESS — openEMS + CSXCAD bundled in %s", VENDOR_DIR)
+        log.info("")
+        log.info("Shared libs:")
+        for so in sorted(VENDOR_DIR.rglob("*.so*")):
+            size = so.stat().st_size
+            log.info("  %s  (%.1f MB)", so.relative_to(VENDOR_DIR), size / 1e6)
+        if sp_dir:
+            log.info("")
+            log.info("Python packages:")
+            for pkg in sorted(sp_dir.iterdir()):
+                if pkg.is_dir() and not pkg.name.startswith(("__", ".")):
+                    log.info("  %s/", pkg.name)
+        log.info("=" * 60)
+
+        # Show disk usage
+        total = sum(f.stat().st_size for f in VENDOR_DIR.rglob("*") if f.is_file())
+        log.info("")
+        log.info("Total vendor bundle size: %.1f MB", total / 1e6)
+    else:
+        log.error("")
+        log.error("=" * 60)
+        log.error("FAILED — openEMS could not be imported from the vendor bundle")
+        log.error("Check the build logs above for errors.")
+        log.error("=" * 60)
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

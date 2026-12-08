@@ -1,0 +1,140 @@
+"""Tests for the app layer (config, field calculator)."""
+
+import sys
+import os
+import unittest
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from simsuite.app.config import SimSuiteConfig, configure_openems_env
+from simsuite.app.field_calculator import (
+    SensorRegion,
+    compute_b_field_from_current,
+    compute_b_field_fdtd,
+    extract_field_slice,
+)
+
+
+class TestConfig(unittest.TestCase):
+    def test_config_creates(self):
+        cfg = SimSuiteConfig()
+        # openEMS likely not installed in test env
+        self.assertIsInstance(cfg.openems_available, bool)
+        self.assertIsInstance(cfg.default_fdtd_resolution_mm, float)
+
+    def test_detect_returns_something_or_none(self):
+        # Should not crash even if openEMS not installed
+        from simsuite.app.config import _detect_openems_python, _detect_openems_prefix
+        result = _detect_openems_python()
+        self.assertTrue(result is None or isinstance(result, str))
+        result = _detect_openems_prefix()
+        self.assertTrue(result is None or isinstance(result, str))
+
+
+class TestSensorRegion(unittest.TestCase):
+    def test_volume(self):
+        s = SensorRegion("test", 0, 10, 0, 10, 0, 1)
+        self.assertAlmostEqual(s.volume_mm3, 100.0)
+
+    def test_center(self):
+        s = SensorRegion("test", 0, 10, 0, 10, 0, 1)
+        self.assertAlmostEqual(s.center, (5.0, 5.0, 0.5))
+
+
+class TestBiotSavart(unittest.TestCase):
+    def test_b_field_above_wire(self):
+        """B-field at distance r from a long straight wire: B = mu0*I/(2*pi*r).
+
+        Place sensor offset in y-direction so it's not on the wire.
+        """
+        sensor = SensorRegion(
+            "test", x_min=-1, x_max=1, y_min=3, y_max=5, z_min=-1, z_max=1,
+        )
+        # Horizontal wire from (-10,0,0) to (10,0,0), sensor centered at y=4
+        result = compute_b_field_from_current(
+            mesh_x=np.linspace(-5, 5, 100),
+            mesh_y=np.linspace(-5, 5, 100),
+            mesh_z=np.linspace(-2, 2, 20),
+            current_a=1.0,
+            trace_points=[(-10.0, 0.0), (10.0, 0.0)],
+            trace_z_mm=0.0,
+            trace_width_mm=0.3,
+            sensor_region=sensor,
+        )
+        self.assertGreater(result.b_center_mt, 0)
+        self.assertGreater(result.mutual_inductance_nh, 0)
+        # B = mu0*I/(2*pi*r) = 4*pi*1e-7 * 1 / (2*pi*0.004) = 2e-7/0.004 = 5e-5 T = 0.05 mT
+        # (sensor at y=4mm = 0.004m)
+        self.assertGreater(result.b_center_mt, 0.01)  # at least 0.01 mT
+
+    def test_b_field_scales_with_current(self):
+        """Doubling current should double B-field."""
+        points = [(-10.0, 0.0), (10.0, 0.0)]
+        sensor1 = SensorRegion(
+            "s1", x_min=-1, x_max=1, y_min=3, y_max=5, z_min=-1, z_max=1,
+        )
+        sensor2 = SensorRegion(
+            "s2", x_min=-1, x_max=1, y_min=3, y_max=5, z_min=-1, z_max=1,
+        )
+        r1 = compute_b_field_from_current(
+            mesh_x=np.linspace(-5, 5, 50),
+            mesh_y=np.linspace(-5, 5, 50),
+            mesh_z=np.linspace(-2, 2, 10),
+            current_a=1.0, trace_points=points,
+            trace_z_mm=0.0, trace_width_mm=0.3, sensor_region=sensor1,
+        )
+        r2 = compute_b_field_from_current(
+            mesh_x=np.linspace(-5, 5, 50),
+            mesh_y=np.linspace(-5, 5, 50),
+            mesh_z=np.linspace(-2, 2, 10),
+            current_a=2.0, trace_points=points,
+            trace_z_mm=0.0, trace_width_mm=0.3, sensor_region=sensor2,
+        )
+        ratio = r2.b_center_mt / r1.b_center_mt
+        self.assertAlmostEqual(ratio, 2.0, delta=0.1)
+
+    def test_b_field_drops_with_distance(self):
+        """B-field should decrease with distance from wire."""
+        points = [(-10.0, 0.0), (10.0, 0.0)]
+        sensor_near = SensorRegion(
+            "near", x_min=-1, x_max=1, y_min=1, y_max=3, z_min=-1, z_max=1,
+        )
+        sensor_far = SensorRegion(
+            "far", x_min=-1, x_max=1, y_min=10, y_max=12, z_min=-1, z_max=1,
+        )
+
+        r_near = compute_b_field_from_current(
+            mesh_x=np.linspace(-5, 5, 50),
+            mesh_y=np.linspace(-5, 15, 150),
+            mesh_z=np.linspace(-2, 2, 10),
+            current_a=1.0, trace_points=points,
+            trace_z_mm=0.0, trace_width_mm=0.3, sensor_region=sensor_near,
+        )
+        r_far = compute_b_field_from_current(
+            mesh_x=np.linspace(-5, 5, 50),
+            mesh_y=np.linspace(-5, 15, 150),
+            mesh_z=np.linspace(-2, 2, 10),
+            current_a=1.0, trace_points=points,
+            trace_z_mm=0.0, trace_width_mm=0.3, sensor_region=sensor_far,
+        )
+        self.assertGreater(r_near.b_center_mt, r_far.b_center_mt)
+
+
+class TestExtractFieldSlice(unittest.TestCase):
+    def test_slice_extraction(self):
+        nx, ny, nz = 20, 30, 10
+        mx = np.linspace(0, 20, nx)
+        my = np.linspace(0, 30, ny)
+        mz = np.linspace(0, 2, nz)
+        # E-field: (3, nx, ny, nz)
+        field = np.zeros((3, nx, ny, nz))
+        field[0, :, :, :] = 1.0  # Ex = 1 everywhere
+
+        sl = extract_field_slice(mx, my, mz, field, "z", 1.0)
+        self.assertEqual(sl.axis, "z")
+        np.testing.assert_allclose(sl.field_components[0], 1.0, atol=1e-10)
+
+
+if __name__ == "__main__":
+    unittest.main()

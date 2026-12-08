@@ -1,0 +1,32 @@
+{
+    "$schema": "https://go.kicad.org/pcm/schemas/v1",
+    "name": "KiCad SimSuite",
+    "description": "PCB Simulation Suite for KiCad: DC IR Drop / Power Integrity, High-Frequency EM & Crosstalk, and Electromagnetic Field analysis",
+    "description_full": "KiCad SimSuite integrates open-source simulation engines into KiCad with a unified graphical interface.\n\nModules:\n- Power Integrity: DC IR drop analysis with 2.5D FDM solver, electro-thermal coupling, and heatmap visualization\n- Signal Integrity: S-parameter extraction, crosstalk analysis, eye diagrams via openEMS FDTD solver\n- EM Field Analyzer: 3D electromagnetic field visualization with ParaView export",
+    "identifier": "com.simsuite.kicad.plugin",
+    "type": "plugin",
+    "author": {
+        "name": "KiCad SimSuite Team",
+        "contact": {
+            "web": "https://github.com/your-org/KiCad_SimSuite"
+        }
+    },
+    "maintainer": {
+        "name": "KiCad SimSuite Team",
+        "contact": {
+            "web": "https://github.com/your-org/KiCad_SimSuite"
+        }
+    },
+    "license": "MIT",
+    "resources": {
+        "homepage": "https://github.com/your-org/KiCad_SimSuite"
+    },
+    "versions": [
+        {
+            "version": "0.1.0",
+            "status": "development",
+            "kicad_version": "9.0",
+            "platforms": ["linux", "windows", "macos"]
+        }
+    ]
+}
