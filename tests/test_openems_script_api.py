@@ -309,5 +309,21 @@ class TestOpenEMSEndToEndSmokeReal(unittest.TestCase):
             self.assertIn('# GHz S MA R 50', head)
 
 
+class TestProbePythonVersion(unittest.TestCase):
+    """run() probes the child interpreter's ABI so PYTHONPATH can point at
+    the matching bindings directory (Cython .so files are version-tagged)."""
+
+    def test_probe_sys_executable_matches_parent(self):
+        from simsuite.si.openems_bridge import _probe_python_version
+        self.assertEqual(
+            _probe_python_version(sys.executable),
+            (sys.version_info.major, sys.version_info.minor),
+        )
+
+    def test_probe_missing_interpreter_returns_none(self):
+        from simsuite.si.openems_bridge import _probe_python_version
+        self.assertIsNone(_probe_python_version('/nonexistent/python-xyz'))
+
+
 if __name__ == '__main__':
     unittest.main()

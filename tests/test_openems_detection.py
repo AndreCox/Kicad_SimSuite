@@ -90,3 +90,51 @@ def test_vendor_lib_dir_absent(monkeypatch, tmp_path):
     fake = _make_prefix(tmp_path / 'user-openems')
     monkeypatch.setenv('OPENEMS_PREFIX', str(fake))
     assert cfg_mod._detect_openems_prefix() == str(fake)
+
+
+def test_build_env_uses_child_py_version(monkeypatch, tmp_path):
+    """py_version must select the site-packages dir on PYTHONPATH —
+    Cython bindings are ABI-tagged, so a 3.10 child cannot load
+    cpython-312 .so files and vice versa."""
+    monkeypatch.delenv('PYTHONPATH', raising=False)
+    prefix = tmp_path / 'openems'
+    for tag in ('python3.10', 'python3.12'):
+        sp = prefix / 'lib' / tag / 'site-packages'
+        sp.mkdir(parents=True)
+        (sp / 'openEMS').mkdir()
+    env = cfg_mod._build_env_for_subprocess(prefix, py_version=(3, 10))
+    entries = env['PYTHONPATH'].split(os.pathsep)
+    assert str(prefix / 'lib' / 'python3.10' / 'site-packages') in entries
+    env12 = cfg_mod._build_env_for_subprocess(prefix, py_version=(3, 12))
+    entries12 = env12['PYTHONPATH'].split(os.pathsep)
+    assert str(prefix / 'lib' / 'python3.12' / 'site-packages') in entries12
+
+
+def test_build_env_default_uses_parent_version(monkeypatch, tmp_path):
+    """Omitting py_version defaults to the parent interpreter's tag."""
+    monkeypatch.delenv('PYTHONPATH', raising=False)
+    prefix = tmp_path / 'openems'
+    tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    sp = prefix / 'lib' / tag / 'site-packages'
+    sp.mkdir(parents=True)
+    env = cfg_mod._build_env_for_subprocess(prefix)
+    assert str(sp) in env['PYTHONPATH'].split(os.pathsep)
+
+
+def test_subprocess_env_py_version_forwarding(monkeypatch, tmp_path):
+    """SimSuiteConfig.subprocess_env(py_version=...) forwards the CHILD
+    version; py_version=None returns the cached parent-tagged env;
+    no prefix -> None."""
+    monkeypatch.delenv('PYTHONPATH', raising=False)
+    prefix = tmp_path / 'openems'
+    sp = prefix / 'lib' / 'python3.11' / 'site-packages'
+    sp.mkdir(parents=True)
+    cfg = cfg_mod.SimSuiteConfig.__new__(cfg_mod.SimSuiteConfig)
+    cfg.openems_prefix = str(prefix)
+    cfg._subprocess_env = {'PYTHONPATH': 'cached'}
+    env = cfg.subprocess_env(py_version=(3, 11))
+    assert str(sp) in env['PYTHONPATH'].split(os.pathsep)
+    assert cfg.subprocess_env() == {'PYTHONPATH': 'cached'}
+    cfg_nopfx = cfg_mod.SimSuiteConfig.__new__(cfg_mod.SimSuiteConfig)
+    cfg_nopfx.openems_prefix = None
+    assert cfg_nopfx.subprocess_env(py_version=(3, 11)) is None

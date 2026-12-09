@@ -60,6 +60,28 @@ class SimulationResult:
     n_ports: int = 0
 
 
+def _probe_python_version(python_bin: str) -> tuple[int, int] | None:
+    """Best-effort: ask ``python_bin`` for its (major, minor) version.
+
+    Used so run() can put the ABI-matched bindings directory on the child's
+    PYTHONPATH even when an explicit interpreter is requested. Returns None
+    when the probe fails (caller falls back to the cached parent-tagged env).
+    """
+    try:
+        probe = subprocess.run(
+            [python_bin, '-c',
+             'import sys; print(sys.version_info[0], sys.version_info[1])'],
+            capture_output=True, text=True, timeout=15,
+        )
+        if probe.returncode == 0:
+            parts = probe.stdout.split()
+            if len(parts) == 2:
+                return (int(parts[0]), int(parts[1]))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return None
+
+
 class OpenEMSProject:
     def __init__(self, config: OpenEMSConfig | None = None):
         self._config = config or OpenEMSConfig()
@@ -389,7 +411,16 @@ class OpenEMSProject:
         script = self.generate_script(sim_path)
         # Build the environment for the child process so it can import openEMS
         # even when we're using a bundled/vendor install or a custom prefix.
-        child_env = _app_config.subprocess_env() or None
+        # Probe the child's actual ABI: bindings are CPython-version-tagged,
+        # so an explicitly requested interpreter (e.g. KiCad's embedded 3.11
+        # while the plugin dev-venv is 3.12) needs its own site-packages dir
+        # on PYTHONPATH, not the parent's.
+        child_version = _probe_python_version(python_bin)
+        child_env = (
+            _app_config.subprocess_env(py_version=child_version)
+            if child_version is not None
+            else _app_config.subprocess_env()
+        ) or None
         with tempfile.NamedTemporaryFile(suffix='.py', mode='w', delete=False) as f:
             f.write(script)
             script_path = f.name

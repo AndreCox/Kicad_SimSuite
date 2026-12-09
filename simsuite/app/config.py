@@ -139,13 +139,23 @@ def _detect_openems_prefix() -> Optional[str]:
     return None
 
 
-def _build_env_for_subprocess(prefix: str | Path) -> dict[str, str]:
+def _build_env_for_subprocess(prefix: str | Path,
+                              py_version: tuple[int, int] | None = None,
+                              ) -> dict[str, str]:
     """Return an environment dict suitable for subprocess.Popen() / run()
     that makes `import openEMS` / `import CSXCAD` work for *any* child
     Python, not just the currently running interpreter.
+
+    ``py_version`` selects which ``lib/python<maj><min>/site-packages``
+    directory goes on PYTHONPATH — it must describe the CHILD interpreter,
+    since Cython bindings are ABI-tagged (a 3.11 child cannot load
+    cpython-312 .so files). Defaults to the parent's version, which is
+    correct for the common case (run() spawns sys.executable).
     """
     env = os.environ.copy()
     prefix = Path(prefix)
+    if py_version is None:
+        py_version = (sys.version_info.major, sys.version_info.minor)
 
     # Shared-library search path
     lib_dir = str(prefix / "lib")
@@ -155,7 +165,7 @@ def _build_env_for_subprocess(prefix: str | Path) -> dict[str, str]:
             env[ld_key] = f"{lib_dir}:{cur}" if cur else lib_dir
 
     # Python bindings
-    py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    py_tag = f"python{py_version[0]}.{py_version[1]}"
     sp = prefix / "lib" / py_tag / "site-packages"
     if not sp.is_dir():
         candidates = sorted((prefix / "lib").glob("python*/site-packages"))
@@ -256,10 +266,21 @@ class SimSuiteConfig:
             self.openems_python,
         )
 
-    def subprocess_env(self) -> dict[str, str] | None:
+    def subprocess_env(self, py_version: tuple[int, int] | None = None,
+                       ) -> dict[str, str] | None:
         """Return an env dict for subprocess.Popen() that makes openEMS
-        importable, or None if openEMS is not available."""
-        return self._subprocess_env
+        importable in the CHILD interpreter, or None if openEMS is not
+        available.
+
+        ``py_version`` (major, minor) should describe the child when it
+        differs from the parent — Cython bindings are ABI-tagged. When the
+        child is sys.executable (the run() default) omit it.
+        """
+        if py_version is None:
+            return self._subprocess_env
+        if not self.openems_prefix:
+            return None
+        return _build_env_for_subprocess(self.openems_prefix, py_version)
 
     def ensure_openems(self) -> bool:
         """Try to make openEMS importable. Returns True on success."""
