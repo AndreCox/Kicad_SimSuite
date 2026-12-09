@@ -167,7 +167,8 @@ class TestOpenEMSProject(unittest.TestCase):
         script = self.project.generate_script()
 
         self.assertIn('openEMS', script)
-        self.assertIn('LumpedPort', script)
+        # Endpoint trace ports are MSLPort (transmission-line port)
+        self.assertIn('MSLPort(CSX, 1', script)
         self.assertIn('port_objs', script)
         self.assertIn('AddMetal', script)
         self.assertIn('AddBox', script)
@@ -190,12 +191,14 @@ class TestOpenEMSProject(unittest.TestCase):
         script = self.project.generate_script()
         self.assertIn('trace_0_CLK', script)
         self.assertIn('trace_1_DQ0', script)
-        self.assertIn('LumpedPort(CSX, 1', script)
-        self.assertIn('LumpedPort(CSX, 2', script)
-        self.assertIn('LumpedPort(CSX, 3', script)
-        self.assertIn('LumpedPort(CSX, 4', script)
+        # All four ports sit at trace ENDPOINTS -> MSLPort; interior ports
+        # would fall back to LumpedPort.
+        self.assertIn('MSLPort(CSX, 1', script)
+        self.assertIn('MSLPort(CSX, 2', script)
+        self.assertIn('MSLPort(CSX, 3', script)
+        self.assertIn('MSLPort(CSX, 4', script)
         self.assertIn('excite=1', script)
-        self.assertIn('priority=20', script)
+        self.assertIn('priority=10', script)
 
     def test_generated_script_valid_python(self):
         net = TraceNet('CLK', [
@@ -218,6 +221,39 @@ class TestOpenEMSProject(unittest.TestCase):
         result = self.project.run(python_bin='nonexistent_python')
         self.assertFalse(result.success)
         self.assertIn('not found', result.stderr)
+
+    def test_substrate_top_derived_from_stackup(self):
+        """set_stackup() without an explicit substrate_top_z_mm must derive
+        it from the stackup height, so the vertical mesh never collapses
+        to a single z line (CartOperator::SetupCSXGrid '3 disc-lines')."""
+        proj = OpenEMSProject(OpenEMSConfig())
+        proj.set_stackup(StackupBuild(
+            layers=[DielectricLayer(thickness_mm=0.8, er=4.3),
+                    DielectricLayer(thickness_mm=0.2, er=4.3)],
+        ))
+        self.assertAlmostEqual(proj._substrate_top_z, 1.0)
+
+    def test_explicit_substrate_top_wins(self):
+        proj = OpenEMSProject(OpenEMSConfig())
+        proj.set_stackup(StackupBuild(
+            layers=[DielectricLayer(thickness_mm=0.8, er=4.3)],
+        ), substrate_top_z_mm=2.5)
+        self.assertAlmostEqual(proj._substrate_top_z, 2.5)
+
+    def test_z_mesh_spans_all_metal_planes(self):
+        """The generated z linspace must reach the highest metal plane
+        (signal trace), not just the substrate top."""
+        proj = OpenEMSProject(OpenEMSConfig())
+        proj.set_stackup(StackupBuild(
+            layers=[DielectricLayer(thickness_mm=0.8, er=4.3)],
+        ))
+        net = TraceNet('CLK', [
+            TraceSegment('CLK', 3, (2, 2), (8, 2), 0.3, 1.6),  # trace above substrate
+        ])
+        proj.add_microstrip_trace(net, {3: 1.6})
+        script = proj.generate_script()
+        # z linspace upper bound must be >= the trace z (1.6), not 0.8
+        self.assertRegex(script, r'np\.linspace\(0,\s*1\.6\d*,')
 
 
 class TestSParamAnalyzer(unittest.TestCase):

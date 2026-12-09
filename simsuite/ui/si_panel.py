@@ -197,6 +197,13 @@ class SIPanel(wx.Panel):
             self._log.AppendText('Select at least one net.\n')
             return
 
+        # Ensure openEMS is available — offer an on-demand source build
+        # (openems_setup.build_openems) when it is missing.
+        from simsuite.app.config import config as app_config
+        if not app_config.openems_available:
+            if not self._offer_openems_setup():
+                return
+
         freq_ghz = self._freq_ctrl.GetValue()
         res = self._res_ctrl.GetValue()
         config = OpenEMSConfig(fdtd_resolution=res, max_freq_ghz=freq_ghz)
@@ -249,6 +256,61 @@ class SIPanel(wx.Panel):
 
         t = threading.Thread(target=_run_worker, daemon=True)
         t.start()
+
+    def _offer_openems_setup(self) -> bool:
+        """Prompt to build openEMS on demand. True if available afterwards.
+
+        openEMS is a compiled C++ FDTD solver — not available via pip.  When
+        the binary is missing, offer to build it from source with the bundled
+        ``scripts/build_openems.sh`` into ``~/.local/openems`` (which
+        ``simsuite.app.config`` auto-detects).  The build runs in a worker
+        thread inside :class:`WorkerDialog`; wx timers stay on the main
+        thread.
+        """
+        from simsuite.app import openems_setup
+
+        script = openems_setup.find_build_script()
+        if script is None:
+            self._log.AppendText('Build script not found. Install openEMS manually.\n')
+            self._log.AppendText(openems_setup.manual_instructions() + '\n')
+            return False
+
+        missing = openems_setup.check_build_prereqs()
+        if missing:
+            self._log.AppendText(f'Missing build tools: {", ".join(missing)}.\n')
+            self._log.AppendText(openems_setup.manual_instructions() + '\n')
+            return False
+
+        answer = wx.MessageBox(
+            "openEMS is not installed on this system.\n\n"
+            "SimSuite can build it from source into ~/.local/openems "
+            "(requires git, cmake, python3, and a C++ toolchain; "
+            "takes ~10-30 minutes).\n\n"
+            "Build it now?",
+            "openEMS not found",
+            wx.YES_NO | wx.ICON_QUESTION | wx.NO_DEFAULT,
+        )
+        if answer != wx.YES:
+            self._log.AppendText(openems_setup.manual_instructions() + '\n')
+            return False
+
+        def _task(progress):
+            return openems_setup.build_openems(progress=progress)
+
+        from simsuite.ui.worker_dialog import WorkerDialog
+        dlg = WorkerDialog(self, "Building openEMS", _task, size=(700, 480))
+        try:
+            dlg.ShowModal()
+        finally:
+            dlg.Destroy()
+
+        from simsuite.app.config import config as app_config
+        if app_config.openems_available:
+            self._log.AppendText("openEMS is now available. Click 'Run openEMS' again.\n")
+            return True
+        self._log.AppendText("openEMS build did not complete. See manual instructions below.\n")
+        self._log.AppendText(openems_setup.manual_instructions() + '\n')
+        return False
 
     def _on_sim_complete(self, result, sim_path):
         self._last_result = result

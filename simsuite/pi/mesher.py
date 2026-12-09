@@ -16,9 +16,14 @@ COPPER_REF_TEMP = 20.0              # T₀  [°C]
 class PIMesher:
     COPPER_CONDUCTIVITY = 5.8e7
 
-    def __init__(self, extraction: NetExtraction, cell_size_mm: float = 0.5):
+    def __init__(self, extraction: NetExtraction, cell_size_mm: float = 0.5,
+                 rasterize: str = 'points'):
+        if rasterize not in ('points', 'overlap'):
+            raise ValueError(
+                f"rasterize must be 'points' or 'overlap', got {rasterize!r}")
         self._extraction = extraction
         self._cell_size_mm = cell_size_mm
+        self._rasterize = rasterize
         self._grids: dict[int, np.ndarray] = {}
         self._nx: int = 0
         self._ny: int = 0
@@ -64,7 +69,15 @@ class PIMesher:
                 self._grids[layer.layer_id] = np.zeros((self._nx, self._ny), dtype=np.float64)
                 continue
 
-            if use_native:
+            if self._rasterize == 'overlap':
+                # Control-volume overlap rasterization keeps sub-cell-width
+                # features (thin tracks) connected.  The native fast path
+                # only implements point containment, so this path is
+                # pure-Python (shapely STRtree).
+                from simsuite.pi.masking import copper_mask_overlap
+                mask = copper_mask_overlap(self._nx, self._ny, x0, y0,
+                                           dx, dy, polygon)
+            elif use_native:
                 mask = fast_mesh_point_in_polygon(self._nx, self._ny, x0, y0, dx, dy, polygon)
             else:
                 mask = self._mesh_python(polygon)

@@ -121,6 +121,53 @@ class TestBiotSavart(unittest.TestCase):
         self.assertGreater(r_near.b_center_mt, r_far.b_center_mt)
 
 
+class TestBiotSavartGuards(unittest.TestCase):
+    """compute_b_field_from_current must fail loudly, not silently return 0."""
+
+    @staticmethod
+    def _sensor():
+        return SensorRegion("s", x_min=-1, x_max=1, y_min=3, y_max=5, z_min=-1, z_max=1)
+
+    def _call(self, trace_points, current_a=1.0):
+        return compute_b_field_from_current(
+            mesh_x=np.linspace(-5, 5, 10),
+            mesh_y=np.linspace(-5, 5, 10),
+            mesh_z=np.linspace(-2, 2, 5),
+            current_a=current_a,
+            trace_points=trace_points,
+            trace_z_mm=0.0,
+            trace_width_mm=0.3,
+            sensor_region=self._sensor(),
+        )
+
+    def test_empty_trace_points_raises(self):
+        with self.assertRaises(ValueError):
+            self._call([])
+
+    def test_single_point_raises(self):
+        with self.assertRaises(ValueError):
+            self._call([(0.0, 0.0)])
+
+    def test_all_degenerate_segments_warns_and_returns_zero(self):
+        with self.assertLogs("simsuite.app.field_calculator", level="WARNING") as cm:
+            result = self._call([(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)])
+        self.assertTrue(any("degenerate" in m for m in cm.output))
+        self.assertAlmostEqual(result.b_center_mt, 0.0)
+        self.assertAlmostEqual(result.mutual_inductance_nh, 0.0)
+
+    def test_partial_degenerate_trace_still_computes(self):
+        """One zero-length segment among valid ones must not warn nor zero out."""
+        result = self._call([(0.0, 0.0), (0.0, 0.0), (10.0, 0.0)])
+        self.assertGreater(result.b_center_mt, 0.0)
+
+    def test_valid_trace_does_not_warn(self):
+        import logging
+        logger = logging.getLogger("simsuite.app.field_calculator")
+        with self.assertNoLogs(logger, level="WARNING"):
+            result = self._call([(-10.0, 0.0), (10.0, 0.0)])
+        self.assertGreater(result.b_center_mt, 0.0)
+
+
 class TestExtractFieldSlice(unittest.TestCase):
     def test_slice_extraction(self):
         nx, ny, nz = 20, 30, 10

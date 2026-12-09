@@ -65,11 +65,13 @@ class PISolver:
         net_extractor: NetExtractor,
         cell_size_mm: float = 1.0,
         source_layer: int | None = None,
+        rasterize: str = 'points',
     ):
         self._board = board
         self._net_extractor = net_extractor
         self._cell_size_mm = cell_size_mm
         self._source_layer = source_layer
+        self._rasterize = rasterize
         self._extraction: NetExtraction | None = None
         self._mesh: PIMesher | None = None
         self._results: PIResults | None = None
@@ -145,7 +147,8 @@ class PISolver:
         for l in active_layers:
             layer_thickness_m[l.layer_id] = l.thickness_mm * 1e-3
 
-        self._mesh = PIMesher(self._extraction, cell_size_mm=self._cell_size_mm)
+        self._mesh = PIMesher(self._extraction, cell_size_mm=self._cell_size_mm,
+                              rasterize=self._rasterize)
         # Use board outline bounds (not just copper polygon bounds) so the mesh
         # covers the full board.  Areas within the board but outside the copper
         # polygon stay NaN → appear as gaps in the heatmap.
@@ -364,6 +367,20 @@ class PISolver:
             else:
                 resolved_loads.append((node, amps))
 
+        # Diagnostic: loads landing on components without any BC would drain
+        # through the floating-island regularization instead of returning to
+        # the source, breaking KCL closure. Flag them explicitly.
+        if _cc_ok and fixed_nodes and resolved_loads:
+            bc_comps = {int(labels[k]) for k in fixed_nodes if k < len(labels)}
+            orphan_nodes = [(node, amps) for node, amps in resolved_loads
+                            if int(labels[node]) not in bc_comps]
+            if orphan_nodes:
+                print(f"[SimSuite] WARNING: {len(orphan_nodes)} of "
+                      f"{len(resolved_loads)} current load(s) sit on copper "
+                      f"components with no boundary condition — their current "
+                      f"leaks via regularization and KCL will not close: "
+                      f"{[(n, round(a, 3)) for n, a in orphan_nodes]}")
+
         # Diagnostic: print BC info
         print(f"[SimSuite] BCs: {len(fixed_nodes)} fixed nodes, {len(current_loads) if current_loads else 0} current loads")
         if fixed_nodes:
@@ -472,12 +489,26 @@ class PISolver:
                 M = spdiags(1.0 / G.diagonal(), 0, n_active, n_active)
                 solver_method = 'cg_jacobi'
 
-            solution, info = cg(G, b, M=M, atol=1e-10, maxiter=10000)
-            converged = info >= 0
-            iterations = info if info >= 0 else -info
+            # Relative tolerance: ||b|| scales with conductance × voltage
+            # (sheet conductances ~10^4 S × 24 V → ||b|| ~10^5), so an
+            # absolute atol demands a machine-precision residual and CG
+            # stalls far from the solution.  rtol is scale-invariant.
+            # Convergence is judged from the measured residual because
+            # scipy's cg `info` convention changed across versions
+            # (1.16: 0 = normal exit, >0 = tolerance not reached).
+            it_count = [0]
+
+            def _count_iters(_xk):
+                it_count[0] += 1
+
+            solution, _info = cg(G, b, M=M, rtol=1e-8, atol=0.0,
+                                 maxiter=10000, callback=_count_iters)
+            iterations = it_count[0]
 
             # Compute residual norm
             residual_norm = float(np.linalg.norm(G @ solution - b))
+            b_norm = float(np.linalg.norm(b))
+            converged = residual_norm <= 1e-6 * max(b_norm, 1.0)
 
         # -----------------------------------------------------------------
         #  Post-process: clamp solution to valid physical range

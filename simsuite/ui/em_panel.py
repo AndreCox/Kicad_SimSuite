@@ -171,7 +171,7 @@ class EMPanel(wx.Panel):
             else:
                 self._visualizer.load_hdf5(path)
             f = self._visualizer.field
-            label = f"{f.dump_type_name}-field | {f.dims[0]}×{f.dims[1]}×{f.dims[2]} | {f.timestep_count} timesteps"
+            label = f"{f.dump_type_name}-field | {f.dims[0]}×{f.dims[1]}×{f.dims[2]} | {self._visualizer.timestep_count} timesteps"
             self._st_field.SetLabel(label)
             comp_choices = ['Magnitude'] + list(f.component_names)
             self._choice_comp.Set(comp_choices)

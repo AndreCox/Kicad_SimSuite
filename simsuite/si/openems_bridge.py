@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import math
+import sys
 import textwrap
 import subprocess
 import tempfile
@@ -27,7 +28,11 @@ class OpenEMSConfig:
     max_timesteps: int = 100000
     dump_fields: bool = True
     dump_file_type: str = 'hdf5'
-    dump_interval: int = 10
+    # TD field snapshots per excitation period. openEMS schedules dumps every
+    # Nyquist/OverSampling timesteps (Nyquist = timesteps per excitation
+    # period), so this is the only knob the solver exposes for dump density.
+    # 4 = openEMS global default.
+    dump_over_sampling: int = 4
 
 
 @dataclass
@@ -59,6 +64,40 @@ class SimulationResult:
     n_ports: int = 0
 
 
+@dataclass
+class SMatrixResult:
+    """Result of a full per-port-excitation S-matrix sweep (run_smatrix)."""
+    success: bool = False
+    n_ports: int = 0
+    runs_completed: int = 0
+    freq_hz: np.ndarray | None = None
+    s_matrix: np.ndarray | None = None  # (nfreq, n, n) complex; [:, i, j] = S_ij
+    touchstone_path: str | None = None
+    stderr: str = ''
+
+
+def _probe_python_version(python_bin: str) -> tuple[int, int] | None:
+    """Best-effort: ask ``python_bin`` for its (major, minor) version.
+
+    Used so run() can put the ABI-matched bindings directory on the child's
+    PYTHONPATH even when an explicit interpreter is requested. Returns None
+    when the probe fails (caller falls back to the cached parent-tagged env).
+    """
+    try:
+        probe = subprocess.run(
+            [python_bin, '-c',
+             'import sys; print(sys.version_info[0], sys.version_info[1])'],
+            capture_output=True, text=True, timeout=15,
+        )
+        if probe.returncode == 0:
+            parts = probe.stdout.split()
+            if len(parts) == 2:
+                return (int(parts[0]), int(parts[1]))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return None
+
+
 class OpenEMSProject:
     def __init__(self, config: OpenEMSConfig | None = None):
         self._config = config or OpenEMSConfig()
@@ -70,7 +109,14 @@ class OpenEMSProject:
 
     def set_stackup(self, stackup: StackupBuild, substrate_top_z_mm: float = 0.0):
         self._stackup = stackup
-        self._substrate_top_z = substrate_top_z_mm
+        z_top = substrate_top_z_mm
+        if z_top <= 0 and stackup is not None and stackup.layers:
+            # Derive from the stackup when not given explicitly: a 0 top
+            # collapses the vertical mesh to a single z line and the
+            # generated script then fails in CartOperator::SetupCSXGrid
+            # ("at least 3 disc-lines in every direction").
+            z_top = stackup.total_height_mm
+        self._substrate_top_z = z_top
 
     def set_board_bounds(self, x0: float, y0: float, x1: float, y1: float):
         self._board_bounds = (x0, y0, x1, y1)
@@ -143,8 +189,28 @@ class OpenEMSProject:
             self._ports.append(SimulationPort(num, net.net_name, net.segments[-1].end_mm[0],
                                               net.segments[-1].end_mm[1], impedance, True))
 
-    def generate_script(self, sim_path: str = '/tmp/simsuite_openems') -> str:
+    def generate_script(self, sim_path: str = '/tmp/simsuite_openems',
+                        excite_only: int | None = None) -> str:
+        """Generate the child-process openEMS script.
+
+        ``excite_only`` (1-based port number) restricts excitation to a
+        single port: the run then contributes exactly one COLUMN of the
+        S-matrix and serializes it to ``s_col_<n>.npz`` for assembly by
+        :meth:`run_smatrix`. When None, every port flagged ``excite`` is
+        excited in the single run; measured columns follow the openEMS
+        tutorial convention ``S_ij = p_i.uf_ref / p_exc.uf_inc``. Columns
+        of unexcited ports cannot be measured in one run — for 2-port
+        projects they are estimated via reciprocity + port symmetry (noted
+        in the Touchstone header and stdout); for larger N they are zero
+        with a stdout warning. Use :meth:`run_smatrix` for the exact
+        N-port matrix.
+        """
         cfg = self._config
+        if excite_only is not None:
+            if not isinstance(excite_only, int) or not (1 <= excite_only <= len(self._ports)):
+                raise ValueError(
+                    f'excite_only={excite_only!r} out of range: project has '
+                    f'{len(self._ports)} port(s)')
         lines: list[str] = []
         _w = lines.append
 
@@ -153,7 +219,7 @@ class OpenEMSProject:
         _w('import os, sys')
         _w('from openEMS import openEMS')
         _w('from CSXCAD import ContinuousStructure')
-        _w('from openEMS.ports import LumpedPort')
+        _w('from openEMS.ports import LumpedPort, MSLPort')
         _w('')
         _w(f'sim_path = {sim_path!r}')
         _w(f'os.makedirs(sim_path, exist_ok=True)')
@@ -180,24 +246,57 @@ class OpenEMSProject:
             x_min, x_max = min(all_x), max(all_x)
             y_min, y_max = min(all_y), max(all_y)
 
-        pad = max(cfg.fdtd_resolution * 10, 2.0)
+        res = max(cfg.fdtd_resolution, 1e-6)
+        pad = max(res * 10, 2.0)
 
         _w('# ----- Mesh: extend bounds for PML -----')
-        _w(f'x_ext = np.array([{x_min - pad:.3f}, {x_max + pad:.3f}])')
-        _w(f'y_ext = np.array([{y_min - pad:.3f}, {y_max + pad:.3f}])')
-
-        for trace in self._traces:
-            if trace.is_reference:
-                continue
-            w = trace.width_mm
-            for pt in trace.points:
-                x, y = pt
-                _w(f'x_ext = np.unique(np.concatenate([x_ext, np.linspace({x - w:.4f}, {x + w:.4f}, 5)]))')
-                _w(f'y_ext = np.unique(np.concatenate([y_ext, np.linspace({y - w:.4f}, {y + w:.4f}, 5)]))')
-
+        # Uniform ~res-spaced background grid across the whole domain. The
+        # old scheme refined only around trace endpoints, which left giant
+        # cells (10+ mm) across long trace middles and in the PML region —
+        # CFL is set by the smallest cell, so the big cells bought nothing
+        # but inaccuracy and poor PML absorption.
+        _w(f'n_x = max(1, int(np.ceil(({x_max + pad:.4f} - ({x_min - pad:.4f})) / {res:.4f})))')
+        _w(f'x_ext = np.linspace({x_min - pad:.4f}, {x_max + pad:.4f}, n_x + 1)')
+        _w(f'n_y = max(1, int(np.ceil(({y_max + pad:.4f} - ({y_min - pad:.4f})) / {res:.4f})))')
+        _w(f'y_ext = np.linspace({y_min - pad:.4f}, {y_max + pad:.4f}, n_y + 1)')
         _w('for x in x_ext: mesh.AddLine("x", x)')
         _w('for y in y_ext: mesh.AddLine("y", y)')
-        _w(f'for z in np.linspace(0, {self._substrate_top_z:.3f}, max(5, int({self._substrate_top_z:.3f} / {cfg.fdtd_resolution}) + 2)):')
+        # Vertical mesh must span every metal plane (ports run from z=0 up
+        # to the trace z) and never collapse to fewer than 3 lines.
+        z_mesh_top = self._substrate_top_z
+        all_zs = [t.z_mm for t in self._traces]
+        if all_zs:
+            z_mesh_top = max(z_mesh_top, max(all_zs))
+        if z_mesh_top <= 0:
+            z_mesh_top = 0.8  # matches the no-stackup substrate default
+        _w(f'for z in np.linspace(0, {z_mesh_top:.3f}, max(5, int({z_mesh_top:.3f} / {res:.4f}) + 2)):')
+        _w('    mesh.AddLine("z", z)')
+        # Metal/dielectric interface planes that miss the uniform z grid get
+        # their own line — but only when far enough from it that the extra
+        # line cannot create a degenerate (near-zero-width) cell.
+        n_base_z = max(5, int(z_mesh_top / res) + 2)
+        base_z = np.linspace(0, z_mesh_top, n_base_z)
+        base_z_spacing = z_mesh_top / (n_base_z - 1) if n_base_z > 1 else z_mesh_top
+        plane_zs = {t.z_mm for t in self._traces}
+        if self._stackup and self._stackup.layers:
+            z_cum = 0.0
+            for d in self._stackup.layers:
+                z_cum += d.thickness_mm
+                plane_zs.add(z_cum)
+        extra_z = [round(float(p), 6) for p in sorted(plane_zs)
+                   if 0.0 < p < z_mesh_top
+                   and float(np.min(np.abs(base_z - p))) > base_z_spacing / 4.0]
+        if extra_z:
+            _w(f'for z in {extra_z!r}:')
+            _w('    mesh.AddLine("z", z)')
+        # Air gap above the highest metal: microstrip fringing/radiated
+        # fields live ABOVE the trace, so the mesh and the dump box must
+        # extend past it — the top PML then absorbs the outgoing wave
+        # instead of the domain ending exactly at the trace plane.
+        air_gap = max(4.0 * res, 1.0)
+        z_air_top = z_mesh_top + air_gap
+        n_air = max(1, int(math.ceil(air_gap / res)))
+        _w(f'for z in np.linspace({z_mesh_top:.3f}, {z_air_top:.3f}, {n_air + 1})[1:]:')
         _w('    mesh.AddLine("z", z)')
         _w('')
 
@@ -205,11 +304,10 @@ class OpenEMSProject:
         stackup = self._stackup
         if stackup and stackup.layers:
             for i, d in enumerate(stackup.layers):
-                _w(f'substrate_{i} = CSX.AddMaterial("substrate_{i}")')
-                _w(f'substrate_{i}.SetMaterialProperty(epsilon={d.er}, mue=1.0, kappa=0.0)')
+                _w(f'substrate_{i} = CSX.AddMaterial("substrate_{i}", '
+                   f'epsilon={d.er}, mue=1.0, kappa=0.0)')
         else:
-            _w('substrate = CSX.AddMaterial("substrate")')
-            _w('substrate.SetMaterialProperty(epsilon=4.3, mue=1.0, kappa=0.0)')
+            _w('substrate = CSX.AddMaterial("substrate", epsilon=4.3, mue=1.0, kappa=0.0)')
 
         _w('')
         _w('# ----- Substrate volume -----')
@@ -242,9 +340,11 @@ class OpenEMSProject:
 
         sig_traces = [t for t in self._traces if not t.is_reference]
         trace_by_name: dict[str, SimulationTrace] = {t.net_name: t for t in sig_traces}
+        trace_var_by_name: dict[str, str] = {}
         for idx, t in enumerate(sig_traces):
             safe_name = t.net_name.replace(' ', '_').replace('.', '_').replace('/', '_')
             _w(f'trace_{idx} = CSX.AddMetal("trace_{idx}_{safe_name}")')
+            trace_var_by_name[t.net_name] = f'trace_{idx}'
             pts = t.points
             for k in range(len(pts) - 1):
                 x1, y1 = pts[k]
@@ -264,46 +364,138 @@ class OpenEMSProject:
                    f'stop=({max(xs):.4f}, {max(ys):.4f}, {t.z_mm:.4f}), priority=10)')
         _w('')
 
-        _w('# ----- Ports (LumpedPort objects) -----')
+        _w('# ----- Ports -----')
+        _w('# Trace-END ports use MSLPort (transmission-line port: planar E/H')
+        _w('# probes at a measurement plane, auto Z_ref extraction — the')
+        _w('# openEMS-tutorial standard, e.g. Tutorials/MSL_NotchFilter.py).')
+        _w('# Interior ports fall back to LumpedPort (vertical gap source).')
         _w('port_objs = []')
+        gnd_zs = [t.z_mm for t in ref_traces]
         for port in self._ports:
             t = trace_by_name.get(port.net_name)
             if t is None or len(t.points) < 1:
                 continue
             pts = t.points
-            nearest = min(pts, key=lambda p: math.hypot(p[0] - port.x_mm, p[1] - port.y_mm))
-            port_x, port_y = nearest
+            near_idx = min(range(len(pts)),
+                           key=lambda k: math.hypot(pts[k][0] - port.x_mm,
+                                                    pts[k][1] - port.y_mm))
+            port_x, port_y = pts[near_idx]
             w = t.width_mm
             z_top = t.z_mm
             port_num = port.number
             R = port.impedance
-            excite_val = 1 if port.excite else 0
-            _w(f'_p = LumpedPort(CSX, {port_num}, {R}, '
-               f'({port_x:.4f}, {port_y - w/2:.4f}, 0), '
-               f'({port_x:.4f}, {port_y + w/2:.4f}, {z_top:.4f}), '
-               f'"z", excite={excite_val}, priority=20)')
+            if excite_only is not None:
+                excite_val = 1 if port.number == excite_only else 0
+            else:
+                excite_val = 1 if port.excite else 0
+            # Inward direction at a trace ENDPOINT — MSLPort orients its
+            # feed/measurement planes from sign(stop - start), so start is
+            # the line edge and stop points INTO the trace. Getting this
+            # backwards would put the port box outside the line.
+            inward = None
+            seg_len = 0.0
+            if len(pts) >= 2:
+                if near_idx == 0:
+                    inward = (pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+                elif near_idx == len(pts) - 1:
+                    inward = (pts[-2][0] - pts[-1][0], pts[-2][1] - pts[-1][1])
+                if inward is not None:
+                    seg_len = math.hypot(*inward)
+            if inward is not None and seg_len >= max(4.0 * res, 0.4):
+                if abs(inward[0]) >= abs(inward[1]):
+                    prop_axis = 'x'
+                    dir_sign = 1 if inward[0] >= 0 else -1
+                else:
+                    prop_axis = 'y'
+                    dir_sign = 1 if inward[1] >= 0 else -1
+                feed_shift = max(2.0 * res, 0.2)
+                meas_shift = 0.4 * seg_len
+                meas_shift = max(meas_shift, feed_shift + 2.0 * res)
+                meas_shift = min(meas_shift, 0.7 * seg_len)
+                depth = min(meas_shift + 2.0 * res, seg_len)
+                # Voltage probe spans the trace plane down to the ground plane
+                z_bot = 0.0
+                for gz in gnd_zs:
+                    if abs(gz - z_top) > 1e-9:
+                        z_bot = gz
+                        break
+                if prop_axis == 'x':
+                    start = (port_x, port_y - w / 2, z_top)
+                    stop = (port_x + dir_sign * depth, port_y + w / 2, z_bot)
+                else:
+                    start = (port_x - w / 2, port_y, z_top)
+                    stop = (port_x + w / 2, port_y + dir_sign * depth, z_bot)
+                metal_var = trace_var_by_name.get(port.net_name, 'trace_0')
+                _w(f'_p = MSLPort(CSX, {port_num}, {metal_var}, '
+                   f'({start[0]:.4f}, {start[1]:.4f}, {start[2]:.4f}), '
+                   f'({stop[0]:.4f}, {stop[1]:.4f}, {stop[2]:.4f}), '
+                   f'"{prop_axis}", "z", excite={excite_val}, '
+                   f'FeedShift={feed_shift:.4f}, '
+                   f'MeasPlaneShift={meas_shift:.4f}, priority=10)')
+                # Port-edge extension: carry the trace metal from the port
+                # edge outward to the domain boundary so the port sees a
+                # continuous line that the PML absorbs. Without it the
+                # trace ends in open air just behind the feed and the
+                # open-end reflection inflates |S11| toward 1 (A/B verified
+                # on a 4mm demo line: 0.985 -> 0.089 at 0.5 GHz).
+                if prop_axis == 'x':
+                    y0, y1 = port_y - w / 2, port_y + w / 2
+                    if dir_sign > 0:
+                        x_bnd = x_min - pad
+                        if port_x - x_bnd > res:
+                            _w(f'{metal_var}.AddBox(start=({x_bnd:.4f}, {y0:.4f}, {z_top:.4f}), '
+                               f'stop=({port_x:.4f}, {y1:.4f}, {z_top:.4f}), priority=10)')
+                    else:
+                        x_bnd = x_max + pad
+                        if x_bnd - port_x > res:
+                            _w(f'{metal_var}.AddBox(start=({port_x:.4f}, {y0:.4f}, {z_top:.4f}), '
+                               f'stop=({x_bnd:.4f}, {y1:.4f}, {z_top:.4f}), priority=10)')
+                else:
+                    x0, x1 = port_x - w / 2, port_x + w / 2
+                    if dir_sign > 0:
+                        y_bnd = y_min - pad
+                        if port_y - y_bnd > res:
+                            _w(f'{metal_var}.AddBox(start=({x0:.4f}, {y_bnd:.4f}, {z_top:.4f}), '
+                               f'stop=({x1:.4f}, {port_y:.4f}, {z_top:.4f}), priority=10)')
+                    else:
+                        y_bnd = y_max + pad
+                        if y_bnd - port_y > res:
+                            _w(f'{metal_var}.AddBox(start=({x0:.4f}, {port_y:.4f}, {z_top:.4f}), '
+                               f'stop=({x1:.4f}, {y_bnd:.4f}, {z_top:.4f}), priority=10)')
+            else:
+                _w(f'_p = LumpedPort(CSX, {port_num}, {R}, '
+                   f'({port_x:.4f}, {port_y - w / 2:.4f}, 0), '
+                   f'({port_x:.4f}, {port_y + w / 2:.4f}, {z_top:.4f}), '
+                   f'"z", excite={excite_val}, priority=20)')
             _w('port_objs.append(_p)')
         _w('')
 
         if cfg.dump_fields:
             ft = 1 if cfg.dump_file_type.lower() == 'hdf5' else 0
+            # openEMS schedules TD snapshots every Nyquist/OverSampling
+            # timesteps (Nyquist = timesteps per excitation period), so
+            # OverSampling is the only knob for dump density. 4 = solver
+            # default; higher = more snapshots per period (bigger files).
+            overs = max(1, int(cfg.dump_over_sampling))
             _w('# ----- Field dumps -----')
             _w('dump_e = CSX.AddDump("Efield")')
             _w(f'dump_e.SetDumpType(0)')
             _w(f'dump_e.SetDumpMode(0)')
             _w(f'dump_e.SetFileType({ft})')
+            _w(f'dump_e.SetOverSampling({overs})')
             _w(f'dump_e.AddBox(start=({x_min - pad:.2f}, {y_min - pad:.2f}, 0), '
-               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {self._substrate_top_z:.4f}), priority=0)')
+               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_air_top:.4f}), priority=0)')
             _w('dump_h = CSX.AddDump("Hfield")')
             _w(f'dump_h.SetDumpType(1)')
             _w(f'dump_h.SetDumpMode(0)')
             _w(f'dump_h.SetFileType({ft})')
+            _w(f'dump_h.SetOverSampling({overs})')
             _w(f'dump_h.AddBox(start=({x_min - pad:.2f}, {y_min - pad:.2f}, 0), '
-               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {self._substrate_top_z:.4f}), priority=0)')
+               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_air_top:.4f}), priority=0)')
             _w('')
 
         _w('# ----- Excitation & BC -----')
-        _w(f'FDTD.SetGaussExcite(0, {cfg.max_freq_ghz}e9)')
+        _w(f'FDTD.SetGaussExcite({cfg.max_freq_ghz / 2}e9, {cfg.max_freq_ghz / 2}e9)')
         pml = f"['PML_{cfg.boundary_pml_cells}'] * 6"
         _w(f'FDTD.SetBoundaryCond({pml})')
         _w('')
@@ -313,92 +505,130 @@ class OpenEMSProject:
 
         max_freq_ghz = cfg.max_freq_ghz
         _w('# ----- Post-process: CalcPort + Touchstone -----')
+        if excite_only is not None:
+            # Per-port excitation sweep: this run contributes ONE column of
+            # the S-matrix (column `excite_only`: S_ij for every port i, with
+            # port `excite_only` driven). Serialize freq + column to an npz
+            # so run_smatrix() can assemble the full N-port matrix from N
+            # runs. Early return keeps the default single-run path byte-for-
+            # byte identical.
+            _w(f'freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
+            _w('for p in port_objs:')
+            _w('    p.CalcPort(sim_path, freq, ref_impedance=50)')
+            _w(f'exc_port = port_objs[{excite_only - 1}]')
+            _w('den = exc_port.uf_inc')
+            # Relative noise floor: uf_inc/uf_ref absolute magnitudes can be
+            # tiny (truncated coarse-mesh excitation) while their RATIOS are
+            # physically meaningful — an absolute epsilon would zero the whole
+            # column. Scale by the column's own peak instead.
+            _w('den_scale = float(np.max(np.abs(den))) if den.size else 0.0')
+            _w('num = np.stack([pi.uf_ref for pi in port_objs], axis=1).astype(complex)')
+            _w('s_col = np.divide(num, den[:, None],')
+            _w('                  out=np.zeros_like(num),')
+            _w('                  where=np.abs(den)[:, None] > 1e-12 * den_scale)')
+            _w(f"np.savez(os.path.join(sim_path, 's_col_{excite_only}.npz'),")
+            _w('          freq=freq, s_col=s_col)')
+            _w(f'print(f"Column {excite_only}/{{len(port_objs)}} written", flush=True)')
+            _w('print("SIMULATION COMPLETE", flush=True)')
+            return '\n'.join(lines)
         _w('n_ports = len(port_objs)')
-        _w('if n_ports >= 2:')
-        _w(f'    freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
-        _w('    for p in port_objs:')
-        _w('        p.CalcPort(sim_path, freq)')
+        _w(f'freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
+        _w('for p in port_objs:')
+        _w('    p.CalcPort(sim_path, freq, ref_impedance=50)')
         _w('')
-        _w('    # Calculate S-parameters')
-        _w('    n = n_ports')
-        _w('    s = np.zeros((len(freq), n, n), dtype=complex)')
-        _w('    for i, pi in enumerate(port_objs):')
-        _w('        for j, pj in enumerate(port_objs):')
-        _w('            if i == j:')
-        _w('                # reflection: S_ii = V_ref_i / V_inc_i')
-        _w('                s[:, i, j] = pj.uf_ref / pj.uf_inc')
-        _w('            else:')
-        _w('                # S_ij when port j is excited')
-        _w('                s[:, i, j] = pi.uf_ref / pj.uf_inc')
+        _w('# S_ij of excited port j: S_ij = p_i.uf_ref / p_j.uf_inc')
+        _w('# (openEMS tutorial convention, e.g. MSL_NotchFilter.py).')
+        _w('n = n_ports')
+        _w('s = np.zeros((len(freq), n, n), dtype=complex)')
+        _w('exc_idx = [k for k, p in enumerate(port_objs) if p.excite]')
+        _w('if not exc_idx:')
+        _w('    exc_idx = [0]')
+        _w('for j in exc_idx:')
+        _w('    den = port_objs[j].uf_inc')
+        _w('    den_scale = float(np.max(np.abs(den))) if den.size else 0.0')
+        _w('    num = np.stack([pi.uf_ref for pi in port_objs], axis=1).astype(complex)')
+        _w('    s[:, :, j] = np.divide(num, den[:, None],')
+        _w('                          out=np.zeros_like(num),')
+        _w('                          where=np.abs(den)[:, None] > 1e-12 * den_scale)')
+        _w('# Columns of UNexcited ports cannot be measured in a single run:')
+        _w('# 2-port -> estimate via reciprocity (S_ij = S_ji) + port symmetry')
+        _w('# (S_jj = S_ii); larger N -> zero + stdout warning.')
+        _w('unmeasured = [j for j in range(n) if j not in exc_idx]')
+        _w('for j in unmeasured:')
+        _w('    if n == 2 and (1 - j) in exc_idx:')
+        _w('        s[:, 1 - j, j] = s[:, j, 1 - j]')
+        _w('        s[:, j, j] = s[:, 1 - j, 1 - j]')
+        _w('    else:')
+        _w('        print(f"WARNING: S-column {j + 1} is zero - port {j + 1} was not excited in this single run; use run_smatrix() for the full N-port matrix", flush=True)')
+        _w('if unmeasured and n == 2:')
+        _w('    print("NOTE: single-run mode - unexcited column(s) estimated via reciprocity/symmetry; run run_smatrix() for exact values", flush=True)')
         _w('')
-        _w('    # Write Touchstone file')
-        _w('    ts_path = os.path.join(sim_path, f"port.s{n_ports}p")')
-        _w('    header = f"# GHz S MA R 50\\n"')
-        _w('    with open(ts_path, "w") as fh:')
-        _w('        fh.write(f"! Generated by KiCad SimSuite openEMS\\n")')
-        _w('        fh.write(header)')
-        _w('        for k in range(len(freq)):')
-        _w('            line = f"{freq[k]/1e9:.9f}"')
-        _w('            for j in range(n_ports):')
-        _w('                for i in range(n_ports):')
-        _w('                    mag = abs(s[k, i, j])')
-        _w('                    ang = np.angle(s[k, i, j], deg=True)')
-        _w('                    line += f" {mag:.10f} {ang:.6f}"')
-        _w('            fh.write(line + "\\n")')
-        _w('    print(f"Touchstone written: {ts_path}", flush=True)')
-        _w('elif n_ports == 1:')
-        _w(f'    freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
-        _w('    port_objs[0].CalcPort(sim_path, freq)')
-        _w('    s11 = port_objs[0].uf_ref / port_objs[0].uf_inc')
-        _w('    ts_path = os.path.join(sim_path, "port.s1p")')
-        _w('    with open(ts_path, "w") as fh:')
-        _w('        fh.write("! Generated by KiCad SimSuite openEMS\\n")')
-        _w('        fh.write("# GHz S MA R 50\\n")')
-        _w('        for k in range(len(freq)):')
-        _w('            mag = abs(s11[k])')
-        _w('            ang = np.angle(s11[k], deg=True)')
-        _w('            fh.write(f"{freq[k]/1e9:.9f} {mag:.10f} {ang:.6f}\\n")')
-        _w('    print(f"Touchstone written: {ts_path}", flush=True)')
+        _w('# Write Touchstone file')
+        _w('ts_path = os.path.join(sim_path, f"port.s{n_ports}p")')
+        _w('with open(ts_path, "w") as fh:')
+        _w('    fh.write("! Generated by KiCad SimSuite openEMS\\n")')
+        _w('    fh.write(f"! Excited port(s): {[k + 1 for k in exc_idx]}; ")')
+        _w('    fh.write("! unexcited columns estimated (reciprocity/symmetry) or zero; run run_smatrix() for the exact matrix\\n")')
+        _w('    fh.write("# GHz S MA R 50\\n")')
+        _w('    for k in range(len(freq)):')
+        _w('        line = f"{freq[k]/1e9:.9f}"')
+        _w('        for j in range(n_ports):')
+        _w('            for i in range(n_ports):')
+        _w('                mag = abs(s[k, i, j])')
+        _w('                ang = np.angle(s[k, i, j], deg=True)')
+        _w('                line += f" {mag:.10f} {ang:.6f}"')
+        _w('        fh.write(line + "\\n")')
+        _w('print(f"Touchstone written: {ts_path}", flush=True)')
         _w('print("SIMULATION COMPLETE", flush=True)')
 
         return '\n'.join(lines)
 
-    def run(self, python_bin: str = 'python3', sim_path: str = '/tmp/simsuite_openems',
-            timeout: int = 600) -> SimulationResult:
-        script = self.generate_script(sim_path)
+    def _run_script(self, script: str, python_bin: str | None,
+                    timeout: int) -> tuple[int, str, str]:
+        """Write ``script`` to a temp file and execute it with ``python_bin``.
+
+        Resolves the child interpreter's ABI so the ABI-matched openEMS
+        bindings directory lands on the child's PYTHONPATH. Propagates
+        FileNotFoundError / TimeoutExpired; callers decide how to report.
+        """
+        if python_bin is None:
+            python_bin = sys.executable or 'python3'
         # Build the environment for the child process so it can import openEMS
         # even when we're using a bundled/vendor install or a custom prefix.
-        child_env = _app_config.subprocess_env() or None
+        # Probe the child's actual ABI: bindings are CPython-version-tagged,
+        # so an explicitly requested interpreter (e.g. KiCad's embedded 3.11
+        # while the plugin dev-venv is 3.12) needs its own site-packages dir
+        # on PYTHONPATH, not the parent's.
+        child_version = _probe_python_version(python_bin)
+        child_env = (
+            _app_config.subprocess_env(py_version=child_version)
+            if child_version is not None
+            else _app_config.subprocess_env()
+        ) or None
         with tempfile.NamedTemporaryFile(suffix='.py', mode='w', delete=False) as f:
             f.write(script)
             script_path = f.name
         try:
-            result = subprocess.run(
+            proc = subprocess.run(
                 [python_bin, script_path],
                 capture_output=True, text=True, timeout=timeout,
                 env=child_env,
             )
-            touchstone = None
-            sp = Path(sim_path)
-            for ext in ['.s%dp' % len(self._ports), '.s2p', '.s4p']:
-                ts = sp / f'port{ext}'
-                if ts.exists():
-                    touchstone = str(ts)
-                    break
-            if result.returncode == 0 or (result.returncode != 0 and touchstone):
-                return SimulationResult(
-                    touchstone_path=touchstone,
-                    success=result.returncode == 0,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                    n_ports=len(self._ports),
-                )
-            return SimulationResult(
-                success=False,
-                stdout=result.stdout,
-                stderr=result.stderr,
-                n_ports=len(self._ports),
-            )
+            return proc.returncode, proc.stdout, proc.stderr
+        finally:
+            os.unlink(script_path)
+
+    def run(self, python_bin: str | None = None, sim_path: str = '/tmp/simsuite_openems',
+            timeout: int = 600) -> SimulationResult:
+        # Default to the interpreter running SimSuite: the openEMS Python
+        # bindings are built for a specific CPython ABI, and a bare
+        # 'python3' on PATH can be a different version (-> the child fails
+        # to load the .so, e.g. "No module named 'CSXCAD.CSXCAD'").
+        if python_bin is None:
+            python_bin = sys.executable or 'python3'
+        script = self.generate_script(sim_path)
+        try:
+            returncode, stdout, stderr = self._run_script(script, python_bin, timeout)
         except FileNotFoundError:
             return SimulationResult(
                 success=False,
@@ -406,5 +636,98 @@ class OpenEMSProject:
                 stderr=f'Python interpreter not found: {python_bin}',
                 n_ports=len(self._ports),
             )
-        finally:
-            os.unlink(script_path)
+        touchstone = None
+        sp = Path(sim_path)
+        for ext in ['.s%dp' % len(self._ports), '.s2p', '.s4p']:
+            ts = sp / f'port{ext}'
+            if ts.exists():
+                touchstone = str(ts)
+                break
+        if returncode == 0 or (returncode != 0 and touchstone):
+            return SimulationResult(
+                touchstone_path=touchstone,
+                success=returncode == 0,
+                stdout=stdout,
+                stderr=stderr,
+                n_ports=len(self._ports),
+            )
+        return SimulationResult(
+            success=False,
+            stdout=stdout,
+            stderr=stderr,
+            n_ports=len(self._ports),
+        )
+
+    def run_smatrix(self, sim_path: str = '/tmp/simsuite_openems_smatrix',
+                    python_bin: str | None = None,
+                    timeout: int = 600) -> SMatrixResult:
+        """Full N-port S-matrix via per-port excitation (one FDTD run per port).
+
+        Run ``j`` excites ONLY port ``j`` and serializes its S-column
+        (``s_col_j.npz``); the columns are assembled into the full
+        ``(nfreq, n, n)`` matrix and written as a combined ``port.sNp``
+        Touchstone under ``sim_path``. This replaces the old single-run
+        approximation, where columns of unexcited ports were meaningless.
+
+        Cost: n FDTD runs (each with its own ``_port<j>`` subdirectory under
+        ``sim_path``). For passive reciprocal structures the result should
+        satisfy S_ij ≈ S_ji — a useful sanity check.
+        """
+        n = len(self._ports)
+        result = SMatrixResult(n_ports=n)
+        if n == 0:
+            result.stderr = 'run_smatrix: no ports defined on this project'
+            return result
+        if python_bin is None:
+            python_bin = sys.executable or 'python3'
+        columns: list[np.ndarray] = []
+        freq: np.ndarray | None = None
+        errors: list[str] = []
+        try:
+            for j in range(1, n + 1):
+                port_sim = os.path.join(sim_path, f'_port{j}')
+                script = self.generate_script(port_sim, excite_only=j)
+                returncode, _stdout, stderr = self._run_script(script, python_bin, timeout)
+                npz = Path(port_sim) / f's_col_{j}.npz'
+                if returncode != 0 or not npz.exists():
+                    errors.append(f'port {j} run failed (rc={returncode}): '
+                                  f'{(stderr or "").strip()[-400:]}')
+                    break
+                with np.load(npz) as data:
+                    col = np.asarray(data['s_col'])
+                    if freq is None:
+                        freq = np.asarray(data['freq'])
+                if col.ndim != 2 or col.shape[1] != n or col.shape[0] != len(freq):
+                    errors.append(f'port {j} column has wrong shape {col.shape} '
+                                  f'(expected ({len(freq)}, {n}))')
+                    break
+                columns.append(col)
+                result.runs_completed += 1
+            if len(columns) != n or freq is None:
+                result.stderr = '\n'.join(errors) or f'only {len(columns)}/{n} columns computed'
+                return result
+            s_matrix = np.empty((len(freq), n, n), dtype=complex)
+            for j, col in enumerate(columns):
+                s_matrix[:, :, j] = col
+            os.makedirs(sim_path, exist_ok=True)
+            ts_path = os.path.join(sim_path, f'port.s{n}p')
+            with open(ts_path, 'w') as fh:
+                fh.write('! Generated by KiCad SimSuite openEMS '
+                         '(per-port excitation sweep)\n')
+                fh.write('# GHz S MA R 50\n')
+                for k in range(len(freq)):
+                    line = f'{freq[k] / 1e9:.9f}'
+                    for j in range(n):
+                        for i in range(n):
+                            mag = abs(s_matrix[k, i, j])
+                            ang = np.angle(s_matrix[k, i, j], deg=True)
+                            line += f' {mag:.10f} {ang:.6f}'
+                    fh.write(line + '\n')
+            result.success = True
+            result.freq_hz = freq
+            result.s_matrix = s_matrix
+            result.touchstone_path = ts_path
+            return result
+        except FileNotFoundError:
+            result.stderr = f'Python interpreter not found: {python_bin}'
+            return result
