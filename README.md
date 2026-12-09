@@ -62,6 +62,26 @@ E and H isosurfaces, cut planes, and S-parameters from a single run.
 ![H-field horizontal cut](validation_images/fig8_em3d_hfield_top.png)
 ![S-parameters](validation_images/fig9_microstrip_sparams.png)
 
+Real-board validation: 6-layer power distribution board, 50 × 50 mm.
+Battery input feeds a 24 V motor bus, an LM5148 synchronous buck
+produces +12 V, and an LDO produces +3.3 V. Each rail is extracted
+from the layout (pours, tracks, pads, via and through-hole barrels),
+meshed at 0.5 mm cells with control-volume rasterization for 10 mil
+traces, and solved with source and load boundary conditions placed on
+connector and IC pads.
+
+![PDB copper extraction](validation_images/fig10_pdb_copper.png)
+![PDB Vout IR drop](validation_images/fig11_pdb_vout_irdrop.png)
+![PDB IR drop by rail](validation_images/fig12_pdb_rail_comparison.png)
+![PDB current density](validation_images/fig13_pdb_current_density.png)
+
+With a 24 V input and 6.76 A of bus load: maximum IR drop 1.57 mV on
+Vin, 1.51 mV on Vout, 0.16 mV on +12 V, 0.35 mV on +3.3 V. KCL closes
+to 1.4 × 10⁻⁸ A on Vin and 1.6 × 10⁻³ A on the 34k-node Vout solve
+(preconditioned CG, 12 iterations); the smaller rails solve exactly
+with the direct solver. Reproduce with
+`scripts/demo_pdb_power_delivery.py` (requires the pcbnew bindings).
+
 ## Quick start
 
 With [uv](https://github.com/astral-sh/uv):
