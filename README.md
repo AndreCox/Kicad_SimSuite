@@ -75,11 +75,15 @@ connector and IC pads.
 ![PDB IR drop by rail](validation_images/fig12_pdb_rail_comparison.png)
 ![PDB current density](validation_images/fig13_pdb_current_density.png)
 
+The IR-drop and current maps show each rail's dominant copper layer.
+For the Vout bus that is the inner-layer pour (In3.Cu), which carries
+most of the current, so the bus appears as one connected plane.
+
 With a 24 V input and 6.76 A of bus load: maximum IR drop 1.57 mV on
-Vin, 1.51 mV on Vout, 0.16 mV on +12 V, 0.35 mV on +3.3 V. KCL closes
-to 1.4 × 10⁻⁸ A on Vin and 1.6 × 10⁻³ A on the 34k-node Vout solve
-(preconditioned CG, 12 iterations); the smaller rails solve exactly
-with the direct solver. Reproduce with
+Vin, 1.51 mV on Vout, 0.16 mV on +12 V, 0.35 mV on +3.3 V (worst case
+across layers). KCL closes to 1.4 × 10⁻⁸ A on Vin and 1.6 × 10⁻³ A on
+the 34k-node Vout solve (preconditioned CG, 12 iterations); the smaller
+rails solve exactly with the direct solver. Reproduce with
 `scripts/demo_pdb_power_delivery.py` (requires the pcbnew bindings).
 
 ## Quick start
