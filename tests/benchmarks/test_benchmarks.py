@@ -46,11 +46,11 @@ class TestMesherBenchmarks:
     def test_mesh_single_layer(self, benchmark, cell_size):
         """Time to generate a single-layer rectangular mesh."""
         from simsuite.pi.mesher import PIMesher
-        from simsuite.pi import extractor as ext_mod
+        from simsuite.pi import net_extractor as ext_mod
 
         # Build a fake NetExtraction with one rectangular layer (50×30 mm area)
         poly = _make_rect_poly(25, 15, 50, 30)
-        layer = ext_mod.CopperLayerData(
+        layer = ext_mod.NetCopperLayer(
             layer_id=0, name="F.Cu", thickness_mm=0.035, copper_polygon=poly,
         )
         extraction = ext_mod.NetExtraction(net_name="test")
@@ -64,7 +64,7 @@ class TestMesherBenchmarks:
     def test_mesh_complex_geometry(self, benchmark, n_polys):
         """Mesh generation with many disjoint polygons (simulating complex copper pour)."""
         from simsuite.pi.mesher import PIMesher
-        from simsuite.pi import extractor as ext_mod
+        from simsuite.pi import net_extractor as ext_mod
 
         layers_data = ext_mod.NetExtraction(net_name="test")
         np.random.seed(42)
@@ -79,7 +79,7 @@ class TestMesherBenchmarks:
         # Merge into one polygon for the layer
         from shapely.ops import unary_union
         merged = unary_union(polys)
-        layer = ext_mod.CopperLayerData(
+        layer = ext_mod.NetCopperLayer(
             layer_id=0, name="F.Cu", thickness_mm=0.035, copper_polygon=merged,
         )
         layers_data.layers = [layer]
@@ -92,7 +92,7 @@ class TestMesherBenchmarks:
     def test_conductance_matrix(self, benchmark, grid_frac):
         """Time to build the conductance matrix for various fill fractions."""
         from simsuite.pi.mesher import PIMesher
-        from simsuite.pi import extractor as ext_mod
+        from simsuite.pi import net_extractor as ext_mod
 
         nx, ny = 80, 60
         # Create a grid with a fraction of cells filled
@@ -103,7 +103,7 @@ class TestMesherBenchmarks:
 
         # Minimal extraction stub
         poly = _make_rect_poly(40, 30, 80, 60)
-        layer = ext_mod.CopperLayerData(
+        layer = ext_mod.NetCopperLayer(
             layer_id=0, name="F.Cu", thickness_mm=0.035, copper_polygon=poly,
         )
         extraction = ext_mod.NetExtraction(net_name="test")
@@ -214,9 +214,8 @@ class TestSolverBenchmarks:
         off_diag = -1.0 * np.ones(n - 1)
         G = spdiags(
             [off_diag, main_diag, off_diag],
-            [-1, 0, 1], n, n,
-            format='csr',
-        )
+            [-1, 0, 1], (n, n),
+        ).tocsr()
         b = np.ones(n)
         b[0] = b[-1] = 0.0
 

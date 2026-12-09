@@ -187,15 +187,21 @@ class PISolver:
                     return None
                 ci = cell_idx // self._mesh.ny
                 cj = cell_idx % self._mesh.ny
-                for di in (-1, 0, 1):
-                    for dj in (-1, 0, 1):
-                        ni, nj = ci + di, cj + dj
-                        if not (0 <= ni < self._mesh.nx and 0 <= nj < self._mesh.ny):
-                            continue
-                        nidx = ni * self._mesh.ny + nj
-                        gidx = global_node_map.get((_lid, nidx))
-                        if gidx is not None:
-                            return gidx
+                # Exact cell first, then the 8 neighbors. A corner-first scan
+                # would offset the BC by one cell even when the exact cell
+                # has copper.
+                for radius in (0, 1):
+                    for di in range(-radius, radius + 1):
+                        for dj in range(-radius, radius + 1):
+                            if radius and max(abs(di), abs(dj)) != radius:
+                                continue
+                            ni, nj = ci + di, cj + dj
+                            if not (0 <= ni < self._mesh.nx and 0 <= nj < self._mesh.ny):
+                                continue
+                            nidx = ni * self._mesh.ny + nj
+                            gidx = global_node_map.get((_lid, nidx))
+                            if gidx is not None:
+                                return gidx
                 return None
 
         else:
@@ -220,14 +226,19 @@ class PISolver:
                     return None
                 ci = cell_idx // self._mesh.ny
                 cj = cell_idx % self._mesh.ny
-                for di in (-1, 0, 1):
-                    for dj in (-1, 0, 1):
-                        ni, nj = ci + di, cj + dj
-                        if 0 <= ni < self._mesh.nx and 0 <= nj < self._mesh.ny:
-                            nidx = ni * self._mesh.ny + nj
-                            node = node_map.get(nidx)
-                            if node is not None:
-                                return node
+                # Exact cell first, then the 8 neighbors (corner-first scans
+                # offset the BC by one cell unnecessarily).
+                for radius in (0, 1):
+                    for di in range(-radius, radius + 1):
+                        for dj in range(-radius, radius + 1):
+                            if radius and max(abs(di), abs(dj)) != radius:
+                                continue
+                            ni, nj = ci + di, cj + dj
+                            if 0 <= ni < self._mesh.nx and 0 <= nj < self._mesh.ny:
+                                nidx = ni * self._mesh.ny + nj
+                                node = node_map.get(nidx)
+                                if node is not None:
+                                    return node
                 return None
 
         if n_active == 0:
@@ -237,9 +248,11 @@ class PISolver:
         try:
             from scipy.sparse.csgraph import connected_components
             n_components, labels = connected_components(G, directed=False)
+            _cc_ok = True
         except Exception:
             n_components = 1
             labels = np.zeros(n_active, dtype=np.int32)
+            _cc_ok = False
 
         # -----------------------------------------------------------------
         #  Apply boundary conditions
@@ -273,8 +286,12 @@ class PISolver:
                 node = _resolve_bc(px_mm, py_mm)
                 if _valid_node(node):
                     fixed_nodes[node] = 0.0
-        else:
-            # Auto-find ground: farthest node from source on the source layer
+        elif not current_loads:
+            # Auto-find ground: farthest node from source on the source layer.
+            # SKIPPED when current loads are present: the loads close the
+            # circuit through the source (KCL: I_source = I_loads). An
+            # auto-ground here would instead create a low-resistance
+            # short-circuit path across the pour that dwarfs the load.
             source_nm = (
                 {cell_idx: gidx for (lid, cell_idx), gidx in global_node_map.items()
                  if lid == self._source_layer}
@@ -305,6 +322,7 @@ class PISolver:
             if node in source_nodes:
                 # Load landed on a voltage source node — find nearest
                 # copper cell that is NOT a source/ground node.
+                found = False
                 cell_idx = _coord_to_cell(px_mm, py_mm)
                 if cell_idx is not None:
                     ci = cell_idx // self._mesh.ny
@@ -394,22 +412,40 @@ class PISolver:
             if _valid_node(node):
                 b[node] -= amps
 
-        # Regularization for numerical stability.
-        # Always add small regularization to handle floating nodes and
-        # prevent singular matrices. The value is chosen to be negligible
-        # compared to typical copper conductances (~1e6 S) but large enough
-        # to dominate roundoff errors.
-        diag = G.diagonal()
-        n_unref = int((np.abs(diag) < 1e-12).sum())
-        if n_unref > 0 or len(fixed_nodes) < n_active:
+        # Regularization for numerical stability — ONLY on copper components
+        # that contain no boundary condition (floating islands). Two hard
+        # rules:
+        #   * Never add reg to a Dirichlet row: it corrupts the imposed
+        #     voltage (solved V = V_imposed/(1+reg)) and breaks exact KCL.
+        #   * Never add reg to components holding sources/grounds: the
+        #     pinned Laplacian is already nonsingular there, and reg would
+        #     leak current to the implicit 0 V reference, biasing I_source
+        #     and destroying the exact-KCL property (validate_simulations
+        #     requires kcl_error < 1e-6).
+        # Floating-island reg keeps the global matrix nonsingular; those
+        # nodes are NaN-masked downstream anyway.
+        if _cc_ok:
+            bc_components = {int(labels[k]) for k in fixed_nodes if k < len(labels)}
+            if bc_components:
+                needs_reg = ~np.isin(labels, list(bc_components))
+            else:
+                needs_reg = np.ones(n_active, dtype=bool)
+        else:
+            # connected_components failed — fall back to reg on every
+            # non-Dirichlet node so the system stays nonsingular.
+            needs_reg = np.ones(n_active, dtype=bool)
+            for k in fixed_nodes:
+                if k < n_active:
+                    needs_reg[k] = False
+        n_reg = int(needs_reg.sum())
+        if n_reg > 0:
             reg = 1e-3
-            G_orig_diag = G.diagonal().copy()
-            G = G + spdiags(np.full(n_active, reg), 0, shape=(n_active, n_active))
-            # Verify regularization didn't corrupt Dirichlet nodes: they
-            # should still have G[i,i]=1, which dominates 1e-3.
-            # For non-Dirichlet floating nodes, reg provides a ground reference.
-            if n_unref > 0:
-                print(f"[SimSuite] Regularization: {n_unref} unreferenced nodes, added {reg} S")
+            G = G + spdiags(np.where(needs_reg, reg, 0.0), 0, shape=(n_active, n_active))
+            print(f"[SimSuite] Regularization: {n_reg} floating-island nodes referenced at 1e-3 S")
+
+        # Solve in CSR: spsolve/spilu/cg warn (and run slower) on lil, and G
+        # is not mutated after the solve.
+        G = csr_matrix(G)
 
         # -----------------------------------------------------------------
         #  Solve
@@ -543,10 +579,68 @@ class PISolver:
             jgrid = np.where(np.isnan(vgrid), 0.0, jgrid)
             jgrids[lid] = jgrid
 
-            # --- Power dissipation density: P = J² · ρ  [W/m²] ---
-            # For a sheet: P_surface = J² · ρ_sheet  (W/m²)
-            pgrid = jgrid**2 * local_sheet_rho
-            pgrid = np.where(np.isnan(pgrid), 0.0, pgrid)
+            # --- Exact power dissipation from edge conductances [W/m²] ---
+            # P_edge = g_edge · (V_a − V_b)², split half to each endpoint.
+            # Mirrors the mesher's assembly exactly (harmonic-mean σ with
+            # temperature adjustment, thickness, dy/dx / dx/dy geometry),
+            # so Σ(P_cell · cell_area) == V_source · I_source to machine
+            # precision — unlike the finite-difference J²ρ estimate, which
+            # under-resolves contact crowding and missed ~31% of the energy.
+            cop_mask = ~np.isnan(vgrid)
+            # Truncated-CV weights mirroring the mesher's Neumann-boundary
+            # link halving (mesher._build_conductance_python): links parallel
+            # to a copper boundary carry half conductance, so their edge
+            # power must be halved identically for ΣP·dA == V·I to hold.
+            above = np.zeros_like(cop_mask)
+            above[:, 0] = True
+            above[:, 1:] = ~cop_mask[:, :-1]
+            below = np.zeros_like(cop_mask)
+            below[:, -1] = True
+            below[:, :-1] = ~cop_mask[:, 1:]
+            vm = above | below
+            left = np.zeros_like(cop_mask)
+            left[0, :] = True
+            left[1:, :] = ~cop_mask[:-1, :]
+            right = np.zeros_like(cop_mask)
+            right[-1, :] = True
+            right[:-1, :] = ~cop_mask[1:, :]
+            hm = left | right
+            wx = vm[:-1, :] | vm[1:, :]   # (nx-1, ny) for x-edges (i,j)-(i+1,j)
+            wy = hm[:, :-1] | hm[:, 1:]   # (nx, ny-1) for y-edges (i,j)-(i,j+1)
+            vv = np.nan_to_num(vgrid)  # safe differences; masked below
+            grid_l = self._mesh.get_grid(lid)
+            sig = np.full((nx, ny), float(COPPER_CONDUCTIVITY_SM))
+            if grid_l is not None:
+                sig = np.where(grid_l > 0, grid_l, float(COPPER_CONDUCTIVITY_SM))
+            if temperature_grid is not None and lid in temperature_grid:
+                tgrid_l = temperature_grid[lid]
+                tf_l = 1.0 + COPPER_TEMP_COEFF * (tgrid_l - COPPER_REF_TEMP)
+                tf_l = np.where(np.isnan(tf_l), 1.0, tf_l)
+                sig = sig / tf_l
+            p_cell = np.zeros((nx, ny))
+            # x-direction edges (i,j)-(i+1,j): g = σ_edge · t · dy/dx
+            sa, sb = sig[:-1, :], sig[1:, :]
+            denom = sa + sb
+            sig_x = np.where(denom > 0, 2.0 * sa * sb / np.where(denom > 0, denom, 1.0), 0.0)
+            g_x = sig_x * thick_m * (dy / dx)
+            both_x = cop_mask[:-1, :] & cop_mask[1:, :]
+            dv_x = vv[1:, :] - vv[:-1, :]
+            px = np.where(both_x, 0.5 * g_x * dv_x ** 2, 0.0) * np.where(wx, 0.5, 1.0)
+            p_cell[:-1, :] += px
+            p_cell[1:, :] += px
+            p_cell = np.where(cop_mask, p_cell, 0.0)
+            # y-direction edges (i,j)-(i,j+1): g = σ_edge · t · dx/dy
+            sa, sb = sig[:, :-1], sig[:, 1:]
+            denom = sa + sb
+            sig_y = np.where(denom > 0, 2.0 * sa * sb / np.where(denom > 0, denom, 1.0), 0.0)
+            g_y = sig_y * thick_m * (dx / dy)
+            both_y = cop_mask[:, :-1] & cop_mask[:, 1:]
+            dv_y = vv[:, 1:] - vv[:, :-1]
+            py = np.where(both_y, 0.5 * g_y * dv_y ** 2, 0.0) * np.where(wy, 0.5, 1.0)
+            p_cell[:, :-1] += py
+            p_cell[:, 1:] += py
+            cell_area = dx * dy
+            pgrid = np.where(cop_mask, p_cell / cell_area, 0.0)
             pgrids[lid] = pgrid
 
         if all_vmin == float('inf'):
@@ -561,7 +655,6 @@ class PISolver:
         load_currents = []
         sum_fixed_currents = 0.0
         i_total_load = 0.0
-        i_total = 0.0
 
         for node_idx in fixed_nodes:
             col = col_cache[node_idx]
@@ -570,13 +663,26 @@ class PISolver:
             I_k = float(np.dot(col[finite_mask], solution[finite_mask]))
             sum_fixed_currents += I_k
             v = fixed_nodes[node_idx]
-            source_currents.append(I_k)
-            i_total += I_k
+            # source_currents holds VOLTAGE-SOURCE currents only. Ground
+            # nodes (V = 0) are return paths, not sources; including them
+            # would make sum(source_currents) equal the KCL residual
+            # instead of the supplied current.
+            if abs(v) > 1e-12:
+                source_currents.append(I_k)
 
         for node, amps in resolved_loads:
             load_currents.append(amps)
             i_total_load += amps
 
+        # i_total = SUPPLY current: total current delivered by the voltage
+        # sources. Sign follows the rail (positive sourcing into a positive
+        # rail, negative for a negative rail). This is NOT the KCL residual:
+        # in a 2-terminal network I_source + I_ground cancel, so summing all
+        # fixed-node currents would report ~0 instead of the operating point.
+        i_total = float(sum(source_currents))
+
+        # KCL residual: ALL fixed-node currents (sources + grounds) must
+        # balance the extracted load currents.
         kcl_error = abs(sum_fixed_currents - i_total_load)
 
         # Warn if the effective network resistance is extremely low

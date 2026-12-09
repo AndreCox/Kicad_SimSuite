@@ -508,7 +508,7 @@ class PIThermalSolver:
                 M = LinearOperator((n_nodes, n_nodes), matvec=ilu.solve)
                 solver_method = 'cg_ilutp'
             except Exception:
-                M = spdiags(1.0 / K_csr.diagonal(), 0, n_nodes, n_nodes)
+                M = diags(1.0 / K_csr.diagonal(), 0, shape=(n_nodes, n_nodes))
                 solver_method = 'cg_jacobi'
             solution, info = cg(K_csr, rhs, M=M, atol=1e-10, maxiter=10000)
 

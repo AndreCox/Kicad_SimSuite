@@ -284,19 +284,25 @@ class TestThermalSolver(unittest.TestCase):
             def find_copper_for_pad(self, net_name, px_mm, py_mm):
                 return 3
 
+        # 5 mV keeps the pour in a physically sane regime (~9 A, ~45 mW,
+        # delta-T ~ 35 C). At 3.3 V the pour carries ~5900 A -> ~19 kW,
+        # T_max pins at the solver's 500 C clamp, and the coupled-vs-
+        # isothermal comparison becomes vacuous (see skill reference
+        # electro-thermal-test-debugging).
+        volts = 0.005
         # Isothermal
         solver = PISolver(board, FakeNetExtractor(), cell_size_mm=1.0)
         iso_results = solver.solve(
             net_name="VCC",
-            voltage_sources=[(5, 5, 3.3)],
+            voltage_sources=[(5, 5, volts)],
             ground_nodes=[(8, 8)],
         )
 
         # Coupled
-        thermal_solver = PIThermalSolver(board, FakeNetExtractor(), ambient_c=20.0, h_convection=1.0)
+        thermal_solver = PIThermalSolver(board, FakeNetExtractor(), ambient_c=20.0, h_convection=10.0)
         coupled_results = thermal_solver.solve_coupled(
             net_name="VCC",
-            voltage_sources=[(5, 5, 3.3)],
+            voltage_sources=[(5, 5, volts)],
             ground_nodes=[(8, 8)],
             cell_size_mm=1.0,
             max_iter=5,

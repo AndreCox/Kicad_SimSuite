@@ -89,39 +89,11 @@ def fast_mesh_point_in_polygon(nx, ny, x0, y0, dx, dy, polygon):
             return np.zeros((nx, ny), dtype=bool)
         return _native_mesh(nx, ny, x0, y0, dx, dy, mp)
     else:
-        # Fallback: matplotlib path
-        from matplotlib.path import Path as MplPath
-        xs = np.linspace(x0, x0 + (nx - 1) * dx, nx)
-        ys = np.linspace(y0, y0 + (ny - 1) * dy, ny)
-        xx, yy = np.meshgrid(xs, ys, indexing='ij')
-        pts = np.column_stack([xx.ravel(), yy.ravel()])
-        mask = np.zeros(len(pts), dtype=bool)
-
-        if polygon.geom_type == 'Polygon':
-            polys = [polygon]
-        elif polygon.geom_type == 'MultiPolygon':
-            polys = list(polygon.geoms)
-        else:
-            return mask.reshape(nx, ny)
-
-        # Collect all exteriors and holes separately, batch the contains_points calls.
-        # A single compound Path does NOT correctly subtract holes (matplotlib fill rule
-        # bug), so we use separate paths: OR all exteriors, then AND-NOT all holes.
-        ext_paths = []
-        hole_paths = []
-        for poly in polys:
-            if poly.is_empty:
-                continue
-            ext_paths.append(MplPath(np.array(poly.exterior.coords)))
-            for ring in poly.interiors:
-                hole_paths.append(MplPath(np.array(ring.coords)))
-
-        for path in ext_paths:
-            mask |= path.contains_points(pts)
-        for hole_path in hole_paths:
-            mask &= ~hole_path.contains_points(pts)
-
-        return mask.reshape(nx, ny)
+        # Fallback: shared mask implementation (simsuite.pi.masking) —
+        # same deterministic closed-exterior/open-interior semantics as
+        # PIMesher._mesh_python. Keep the two paths from drifting.
+        from simsuite.pi.masking import copper_mask
+        return copper_mask(nx, ny, x0, y0, dx, dy, polygon)
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +148,33 @@ def _build_conductance_single_python(
 ):
     """Pure Python fallback for single-layer conductance matrix."""
     nx, ny = grid.shape
+    # --- Neumann-boundary link weights (truncated control volumes) ---
+    # Links PARALLEL to a copper boundary carry half conductance: the
+    # boundary node's control volume is truncated, so its boundary-parallel
+    # face spans only dy/2 (horizontal edge) or dx/2 (vertical edge).
+    # Without this, node counting over-represents the copper width by one
+    # cell (effective W + dx) and biases total current high by (1 + dx/W)
+    # -- first order, +125% for a 0.2 mm trace at 0.25 mm cells.
+    # MUST mirror mesher._build_conductance_python and the solver's exact
+    # power-grid weights (solver.py, wx/wy) or ΣP·dA == V·I breaks.
+    # TODO(C++): _native_build_single must implement the same halving when
+    # rebuilt (see masking.py boundary-semantics note).
+    cop = np.asarray(grid) > 0
+    above = np.zeros((nx, ny), dtype=bool)
+    above[:, 0] = True
+    above[:, 1:] = ~cop[:, :-1]
+    below = np.zeros((nx, ny), dtype=bool)
+    below[:, -1] = True
+    below[:, :-1] = ~cop[:, 1:]
+    vm = above | below
+    left = np.zeros((nx, ny), dtype=bool)
+    left[0, :] = True
+    left[1:, :] = ~cop[:-1, :]
+    right = np.zeros((nx, ny), dtype=bool)
+    right[-1, :] = True
+    right[:-1, :] = ~cop[1:, :]
+    hm = left | right
+
     active_cells = []
     cell_to_active = {}
     for i in range(nx):
@@ -210,6 +209,15 @@ def _build_conductance_single_python(
                             sigma_nbr = sigma_nbr / (1.0 + 0.00393 * (t - 20.0))
                     sigma_edge = 2.0 * sigma_eff * sigma_nbr / (sigma_eff + sigma_nbr)
                     g_edge = sigma_edge * thickness_m * (dy_m / dx_m) if is_x else sigma_edge * thickness_m * (dx_m / dy_m)
+                    # Truncated-CV halving for links parallel to a Neumann
+                    # copper boundary (both directed passes OR the same
+                    # endpoint pair -> identical weight -> symmetric G).
+                    if is_x:
+                        if vm[i, j] or vm[ni, nj]:
+                            g_edge *= 0.5
+                    else:
+                        if hm[i, j] or hm[ni, nj]:
+                            g_edge *= 0.5
                     g_self += g_edge
                     G[cell, neighbor] -= g_edge
         G[cell, cell] = g_self

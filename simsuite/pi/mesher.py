@@ -74,47 +74,16 @@ class PIMesher:
             self._grids[layer.layer_id] = grid
 
     def _mesh_python(self, polygon):
-        """Pure-Python meshing fallback using matplotlib.path.
+        """Pure-Python meshing fallback.
 
-        Optimized: calls contains_points() once for all exteriors and once
-        per hole, reusing the same point array. For geometries with many
-        sub-polygons but few holes, this is ~2-3x faster than the
-        original per-ring loop.
+        Delegates to the shared rasterizer in simsuite.pi.masking so this
+        path and the native-extension fallback cannot drift apart (they
+        duplicated the mask logic once already, with different boundary
+        semantics — see masking.py for why that matters).
         """
-        from matplotlib.path import Path as MplPath
-
-        xs = np.linspace(self._x0, self._x0 + (self._nx - 1) * self._dx_mm, self._nx)
-        ys = np.linspace(self._y0, self._y0 + (self._ny - 1) * self._dy_mm, self._ny)
-        xx, yy = np.meshgrid(xs, ys, indexing='ij')
-        pts = np.column_stack([xx.ravel(), yy.ravel()])
-        mask = np.zeros(len(pts), dtype=bool)
-
-        if polygon.geom_type == 'Polygon':
-            polys = [polygon]
-        elif polygon.geom_type == 'MultiPolygon':
-            polys = list(polygon.geoms)
-        else:
-            return mask.reshape(self._nx, self._ny)
-
-        # Collect all exteriors and holes separately, batch the contains_points calls
-        ext_paths = []
-        hole_paths = []
-        for poly in polys:
-            if poly.is_empty:
-                continue
-            ext_paths.append(MplPath(np.array(poly.exterior.coords)))
-            for hole in poly.interiors:
-                hole_paths.append(MplPath(np.array(hole.coords)))
-
-        # Single contains_points call for all exteriors
-        for path in ext_paths:
-            mask |= path.contains_points(pts)
-
-        # Single contains_points call per hole (subtractive)
-        for hole_path in hole_paths:
-            mask &= ~hole_path.contains_points(pts)
-
-        return mask.reshape(self._nx, self._ny)
+        from simsuite.pi.masking import copper_mask
+        return copper_mask(self._nx, self._ny, self._x0, self._y0,
+                           self._dx_mm, self._dy_mm, polygon)
 
     def _compute_bounds(self) -> tuple[float, float, float, float]:
         min_x = min_y = float('inf')
@@ -228,6 +197,33 @@ class PIMesher:
         nx, ny = self._nx, self._ny
         sigma = self.COPPER_CONDUCTIVITY
 
+        # --- Neumann-boundary link weights (truncated control volumes) ---
+        # A node on a straight copper edge has its control volume truncated:
+        # the boundary-parallel face spans only dy/2 (horizontal edge) or
+        # dx/2 (vertical edge), so links PARALLEL to that edge carry half
+        # conductance (equivalently: the inward transverse link is doubled,
+        # the mirror-ghost Neumann scheme). Without this, node counting
+        # over-represents the copper width by one cell (effective W + dx)
+        # and biases every total current high by (1 + dx/W) -- first order,
+        # and +125% for a 0.2 mm trace at 0.25 mm cells.
+        # vm[i,j]: a vertical (top/bottom) neighbor of (i,j) is missing
+        # hm[i,j]: a horizontal (left/right) neighbor of (i,j) is missing
+        cop = grid > 0
+        above = np.zeros((nx, ny), dtype=bool)
+        above[:, 0] = True
+        above[:, 1:] = ~cop[:, :-1]
+        below = np.zeros((nx, ny), dtype=bool)
+        below[:, -1] = True
+        below[:, :-1] = ~cop[:, 1:]
+        vm = above | below
+        left = np.zeros((nx, ny), dtype=bool)
+        left[0, :] = True
+        left[1:, :] = ~cop[:-1, :]
+        right = np.zeros((nx, ny), dtype=bool)
+        right[-1, :] = True
+        right[:-1, :] = ~cop[1:, :]
+        hm = left | right
+
         active_cells: list[tuple[int, int]] = []
         cell_to_active: dict[int, int] = {}
         for i in range(nx):
@@ -261,6 +257,16 @@ class PIMesher:
                                 sig_nbr = sig_nbr / (1.0 + COPPER_TEMP_COEFF * (t_nbr - COPPER_REF_TEMP))
                         sig_edge = 2.0 * sig * sig_nbr / (sig + sig_nbr) if (sig + sig_nbr) > 0 else 0.0
                         g_edge = sig_edge * thick * (dy / dx) if _di != 0 else sig_edge * thick * (dx / dy)
+                        # Truncated-CV halving for links parallel to a Neumann
+                        # copper boundary. Both directed passes over a link
+                        # OR the same endpoint pair -> identical weight ->
+                        # the matrix stays symmetric.
+                        if _di != 0:
+                            if vm[i, j] or vm[ni, nj]:
+                                g_edge *= 0.5
+                        else:
+                            if hm[i, j] or hm[ni, nj]:
+                                g_edge *= 0.5
                         G[cell, cell] += g_edge
                         G[cell, neighbor] -= g_edge
 
@@ -333,15 +339,21 @@ class PIMesher:
             def _node_on_layer(lid, ci, cj):
                 span = layer_spans[lid_to_span[lid]]
                 span_start, span_nm = span[0], span[2]
-                # Fast path: check the exact cell and immediate neighbors first
-                for di in range(-2, 3):
-                    for dj in range(-2, 3):
-                        ni, nj = ci + di, cj + dj
-                        if 0 <= ni < self._nx and 0 <= nj < self._ny:
-                            cidx = ni * ny + nj
-                            n = span_nm.get(cidx)
-                            if n is not None:
-                                return span_start + n, cidx
+                # Fast path: exact cell first, then Chebyshev rings 1-2.
+                # Ring order matters — scanning the 5x5 box from its corner
+                # lands dense-copper vias on cell (ci-2, cj-2), offset from
+                # the intended via position by up to two cells.
+                for radius in range(0, 3):
+                    for di in range(-radius, radius + 1):
+                        for dj in range(-radius, radius + 1):
+                            if radius and max(abs(di), abs(dj)) != radius:
+                                continue  # ring perimeter only — no re-checks
+                            ni, nj = ci + di, cj + dj
+                            if 0 <= ni < self._nx and 0 <= nj < self._ny:
+                                cidx = ni * ny + nj
+                                n = span_nm.get(cidx)
+                                if n is not None:
+                                    return span_start + n, cidx
                 # Slow path: expanding rings (handles edge cases where via
                 # doesn't align with the copper cell grid)
                 for radius in range(3, max(self._nx, self._ny)):

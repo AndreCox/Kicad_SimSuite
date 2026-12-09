@@ -196,9 +196,12 @@ class TestMultiLayerThermalCoupling(unittest.TestCase):
 
     def test_higher_convection_cools_all_layers(self):
         """Increasing convection coefficient should lower temperatures on
-        all layers."""
-        results_low_h = self._run_coupled(h_conv=5.0, voltage=0.5)
-        results_high_h = self._run_coupled(h_conv=50.0, voltage=0.5)
+        all layers. 5 mV keeps the 6-layer pour out of the thermal clamp:
+        at 0.5 V the parallel-pour network drives ~kA -> ~kW and every
+        layer pins at T_amb+500, so both runs saturate identically and
+        the comparison becomes vacuous."""
+        results_low_h = self._run_coupled(h_conv=5.0, voltage=0.005)
+        results_high_h = self._run_coupled(h_conv=50.0, voltage=0.005)
 
         avg_temps_low = []
         avg_temps_high = []
