@@ -100,13 +100,29 @@ def _detect_openems_python() -> Optional[str]:
     return None
 
 
+def _vendor_bundle_is_populated() -> bool:
+    """True when the vendor bundle actually contains files.
+
+    An empty ``vendor/openems/lib`` placeholder (the tracked README stub,
+    or a partially cleaned bundle) must NOT shadow a working system/user
+    install — see the bundle README: the vendor copy is used *when
+    populated*.
+    """
+    try:
+        return any(_VENDOR_LIB_DIR.iterdir())
+    except OSError:
+        return False
+
+
 def _detect_openems_prefix() -> Optional[str]:
     """Return the openEMS install prefix, or None.
 
-    Vendor bundle takes precedence.
+    Vendor bundle takes precedence — but only when it is actually
+    populated (see _vendor_bundle_is_populated).
     """
     # Vendor bundle
-    if _VENDOR_PREFIX.is_dir() and _VENDOR_LIB_DIR.is_dir():
+    if (_VENDOR_PREFIX.is_dir() and _VENDOR_LIB_DIR.is_dir()
+            and _vendor_bundle_is_populated()):
         return str(_VENDOR_PREFIX)
 
     env_prefix = os.environ.get("OPENEMS_PREFIX")
