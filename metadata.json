@@ -8,22 +8,22 @@
     "author": {
         "name": "KiCad SimSuite Team",
         "contact": {
-            "web": "https://github.com/your-org/KiCad_SimSuite"
+            "web": "https://github.com/AndreCox/Kicad_SimSuite"
         }
     },
     "maintainer": {
         "name": "KiCad SimSuite Team",
         "contact": {
-            "web": "https://github.com/your-org/KiCad_SimSuite"
+            "web": "https://github.com/AndreCox/Kicad_SimSuite"
         }
     },
     "license": "MIT",
     "resources": {
-        "homepage": "https://github.com/your-org/KiCad_SimSuite"
+        "homepage": "https://github.com/AndreCox/Kicad_SimSuite"
     },
     "versions": [
         {
-            "version": "0.1.0",
+            "version": "0.2.0",
             "status": "development",
             "kicad_version": "9.0",
             "platforms": ["linux", "windows", "macos"]

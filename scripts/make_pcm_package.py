@@ -158,19 +158,26 @@ def main() -> None:
 
     # ── 1. Build C++ extension ────────────────────────────────────────────
     native_so_paths: list[Path] = []
-    if not args.skip_cpp:
+    if args.skip_cpp:
+        # Pure-Python package: do NOT bundle pre-built .so files either —
+        # the C++ builder (_fast_solver) does not yet implement the
+        # truncated-CV Neumann-boundary halving (see TODO in
+        # native/__init__.py); bundling a stale .so would silently
+        # activate the buggy fast path on matching Python ABIs.
+        print("[packager] --skip-cpp: pure-Python package (no .so bundled)")
+    else:
         try:
             built = build_cpp(NATIVE_DIR, args.python)
             native_so_paths.append(built)
         except Exception as exc:
             print(f"[packager] WARNING: C++ build failed — {exc}")
             print("[packager] Falling back to existing .so files (if any)")
-    if not native_so_paths:
-        native_so_paths = find_all_native_so(NATIVE_DIR)
-        if native_so_paths:
-            print(f"[packager] Using existing .so: {[p.name for p in native_so_paths]}")
-        else:
-            print("[packager] WARNING: No C++ .so found — only pure-Python fallback will work")
+        if not native_so_paths:
+            native_so_paths = find_all_native_so(NATIVE_DIR)
+            if native_so_paths:
+                print(f"[packager] Using existing .so: {[p.name for p in native_so_paths]}")
+            else:
+                print("[packager] WARNING: No C++ .so found — only pure-Python fallback will work")
 
     # ── 2. Create the .zip ────────────────────────────────────────────────
     tmp = Path(tempfile.mkdtemp(prefix="simsuite_pkg_"))
@@ -198,6 +205,14 @@ def main() -> None:
                 if n in ("__pycache__", "build", "_build"):
                     ignored.add(n)
                 elif n.startswith(".egg-info") or n.endswith((".pyc", ".pyo", ".o", ".o.d")):
+                    ignored.add(n)
+                elif n.endswith(".so"):
+                    # Never copy stale native binaries via copytree — .so
+                    # files enter the package ONLY when the packager
+                    # bundles them explicitly (fresh build, or existing
+                    # binaries when not --skip-cpp). A stale .so lacking
+                    # the truncated-CV boundary fix would silently
+                    # activate the buggy fast path on matching ABIs.
                     ignored.add(n)
             return ignored
 
