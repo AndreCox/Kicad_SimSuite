@@ -93,12 +93,27 @@ def build_cpp(so_dir: Path, python_exe: str) -> Path:
         f"-DCMAKE_BUILD_TYPE=Release")
     run(cmake, "--build", ".", "--config", "Release")
 
-    # Find the built .so
+    # Find the built .so.  Stale builds of other ABIs can accumulate in the
+    # source tree, so when there is more than one candidate, prefer the module
+    # whose tag matches the target interpreter's SOABI (e.g. cpython-311) —
+    # otherwise a wrong-ABI .so could be bundled silently.
     so_files = list(so_dir.glob("_fast_solver*.so"))
     if not so_files:
         so_files = list(build_dir.glob("_fast_solver*.so"))
     if not so_files:
         raise RuntimeError("C++ extension build failed — no .so found")
+    if len(so_files) > 1:
+        try:
+            _abi = subprocess.run(
+                [str(python_exe), "-c",
+                 "import sysconfig; print(sysconfig.get_config_var('SOABI') or '')"],
+                capture_output=True, text=True, timeout=30,
+            ).stdout.strip()
+        except Exception:
+            _abi = ""
+        matched = [p for p in so_files if _abi and _abi in p.name]
+        if matched:
+            so_files = matched
     built = so_files[0]
 
     # Copy back into so_dir if it was placed in the build dir
