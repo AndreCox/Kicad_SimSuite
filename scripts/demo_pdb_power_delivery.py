@@ -491,6 +491,27 @@ def _worst_layer(results) -> int:
     return best
 
 
+def _dominant_layer(results) -> int:
+    """Layer carrying the most copper (most solved cells).
+
+    The figures used to pick the *worst-drop* layer, which on a mixed
+    stackup is often the thinnest, least-connected one (e.g. F.Cu holding
+    only a small island while the full-board pour lives on inner layers).
+    Rendering that layer shows the connector pins as isolated squares even
+    though they are tied to the pour through their through-hole barrels.
+    Picking the dominant-copper layer shows the plane that actually
+    carries the current, so source and loads appear on connected copper.
+    """
+    best, best_n = None, -1
+    for lid, vg in results.voltage_grid.items():
+        if vg is None:
+            continue
+        n = int(np.isfinite(vg).sum())
+        if n > best_n:
+            best, best_n = lid, n
+    return best if best is not None else 0
+
+
 # ---------------------------------------------------------------------------
 #  Figures
 # ---------------------------------------------------------------------------
@@ -534,17 +555,19 @@ def fig_copper_overview(extractions, bounds, outdir: Path) -> Path | None:
     return out
 
 
-def fig_vout_irdrop(results, mesh, sources, loads, v_nom, outdir: Path):
-    lid = _worst_layer(results)
+def fig_vout_irdrop(results, mesh, sources, loads, v_nom, outdir: Path,
+                    layer_names=None):
+    lid = _dominant_layer(results)
+    lname = layer_names[lid] if layer_names else f'layer {lid}'
     vg = results.voltage_grid[lid]
     drop = (v_nom - vg) * 1e3  # mV
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.4))
-    _imshow(axes[0], vg, mesh, f'Vout voltage — layer {lid}',
+    _imshow(axes[0], vg, mesh, f'Vout voltage — {lname}',
             cmap='viridis', label='V [V]',
             tickfmt=lambda v, _p: f'{v:.4f}')
     _mark_bc(axes[0], sources, loads)
     im = _imshow(axes[1], drop, mesh,
-                 f'Vout IR drop — layer {lid}  (max {np.nanmax(drop):.1f} mV)',
+                 f'Vout IR drop — {lname}  (max {np.nanmax(drop):.1f} mV)',
                  cmap='inferno', label='ΔV [mV]')
     _mark_bc(axes[1], sources, loads)
     fig.suptitle('Vout power bus — 24 V, 6 × 1 A motor channels + buck load',
@@ -556,7 +579,7 @@ def fig_vout_irdrop(results, mesh, sources, loads, v_nom, outdir: Path):
     return out
 
 
-def fig_rail_comparison(extractions_results, outdir: Path):
+def fig_rail_comparison(extractions_results, outdir: Path, layer_names=None):
     """1x4 IR-drop maps, one per rail (mV)."""
     n = len(extractions_results)
     fig, axes = plt.subplots(1, n, figsize=(4.2 * n, 4.6))
@@ -564,12 +587,13 @@ def fig_rail_comparison(extractions_results, outdir: Path):
         axes = [axes]
     for ax, (rail, results, mesh, sources, loads) in zip(axes,
                                                          extractions_results):
-        lid = _worst_layer(results)
+        lid = _dominant_layer(results)
+        lname = layer_names[lid] if layer_names else f'layer {lid}'
         vg = results.voltage_grid[lid]
         drop = (rail['v_nom'] - vg) * 1e3
         _imshow(ax, drop, mesh,
                 f'{rail["label"]}\nΔV max {np.nanmax(drop):.1f} mV '
-                f'(layer {lid})', cmap='inferno', label='ΔV [mV]')
+                f'({lname})', cmap='inferno', label='ΔV [mV]')
         _mark_bc(ax, sources, loads)
     fig.suptitle('IR drop by rail (source ★, loads ●)', fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
@@ -579,15 +603,16 @@ def fig_rail_comparison(extractions_results, outdir: Path):
     return out
 
 
-def fig_current_density(results, mesh, outdir: Path):
-    lid = _worst_layer(results)
+def fig_current_density(results, mesh, outdir: Path, layer_names=None):
+    lid = _dominant_layer(results)
+    lname = layer_names[lid] if layer_names else f'layer {lid}'
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.4))
     _imshow(axes[0], results.current_density[lid], mesh,
-            f'Vout sheet current density |J| — layer {lid}',
+            f'Vout sheet current density |J| — {lname}',
             cmap='plasma', log=True, label='|J| [A/m]')
     if results.power_dissipation and lid in results.power_dissipation:
         _imshow(axes[1], results.power_dissipation[lid], mesh,
-                f'Vout power density — layer {lid}',
+                f'Vout power density — {lname}',
                 cmap='hot', log=True, label='P [W/m²]')
     else:
         axes[1].axis('off')
@@ -689,6 +714,7 @@ def main() -> int:
         rail_results.append((rail, results, mesh, sources_xy, loads_xy))
 
     if not args.no_figures and rail_results:
+        layer_names = [l.name for l in bridge.copper_layers]
         extractions = []
         for rail, _res, _mesh, _s, _l in rail_results:
             extractions.append((rail, extractor.extract(rail['net'])))
@@ -700,13 +726,13 @@ def main() -> int:
         vout = next((rr for rr in rail_results if rr[0]['net'] == 'Vout'),
                     rail_results[0])
         p = fig_vout_irdrop(vout[1], vout[2], vout[3], vout[4],
-                            vout[0]['v_nom'], args.outdir)
+                            vout[0]['v_nom'], args.outdir, layer_names)
         if p:
             made.append(p.name)
-        p = fig_rail_comparison(rail_results, args.outdir)
+        p = fig_rail_comparison(rail_results, args.outdir, layer_names)
         if p:
             made.append(p.name)
-        p = fig_current_density(vout[1], vout[2], args.outdir)
+        p = fig_current_density(vout[1], vout[2], args.outdir, layer_names)
         if p:
             made.append(p.name)
         print(f'[demo-pdb] Figures: {", ".join(made)} -> {args.outdir}')
