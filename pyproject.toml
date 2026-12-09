@@ -4,7 +4,7 @@ build-backend = "setuptools.backends._legacy:_Backend"
 
 [project]
 name = "kicad-simsuite"
-version = "0.4.1"
+version = "0.4.2"
 description = "PCB Simulation Suite for KiCad: DC IR Drop, Signal Integrity, and EM Field Analysis"
 readme = "README.md"
 license = {text = "MIT"}

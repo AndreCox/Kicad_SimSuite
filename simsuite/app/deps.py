@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -28,11 +29,26 @@ import sys
 import time
 from pathlib import Path
 
+log = logging.getLogger(__name__)
+
 # pip distribution name -> module import name (only where they differ).
 _IMPORT_NAMES: dict[str, str] = {
     "kicad-python": "kipy",
     "scikit-rf": "scikit_rf",
     "protobuf": "google.protobuf",
+}
+
+#: Version-pinned dependencies (pip name -> PEP 444 specifier).
+#: kipy (kicad-python) 0.7.x declares ``protobuf>=5.29,<6``,
+#: ``pynng>=0.9,<0.10.0`` and ``jsonschema>=4.23,<5``.  Stale system copies
+#: (Fedora ships a python3-protobuf 3.19.6 rpm in system site-packages)
+#: satisfy a presence-only check but break kipy's generated protobuf code
+#: at import time (``cannot import name 'runtime_version'``), so the
+#: bootstrap verifies versions and pip-installs with these pins.
+_REQ_SPECS: dict[str, str] = {
+    "protobuf": ">=5.29,<6",
+    "pynng": ">=0.9,<0.10.0",
+    "jsonschema": ">=4.23,<5",
 }
 
 #: Hard requirements — the plugin cannot start without these.
@@ -91,33 +107,144 @@ def _module_available(mod_name: str) -> bool:
         return False
 
 
-def _add_deps_dir_to_path() -> None:
-    """Append the cache dir and the user site-packages dir to sys.path.
+def _parse_version(v: str) -> tuple[int, ...]:
+    """Leading numeric components of a version string.
 
-    Both are appended (never prepended) so user-installed packages can
-    never shadow KiCad's own modules.  The user site-packages directory is
-    included explicitly because KiCad's embedded interpreter may not run
-    the normal user-site startup — ``pip install --user`` packages would
-    then be invisible to dependency detection inside KiCad even though a
-    standalone Python finds them.
+    ``"5.29.6"`` → ``(5, 29, 6)``; ``"6.33.6rc1"`` → ``(6, 33, 6)``.
+    Unparseable input yields ``(0,)``.
+    """
+    parts: list[int] = []
+    for chunk in v.split("."):
+        digits = ""
+        for ch in chunk:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts) if parts else (0,)
+
+
+def _spec_range(spec: str) -> tuple[tuple[int, ...], tuple[int, ...] | None]:
+    """Parse a PEP 440-ish specifier into ``(floor, ceiling_or_None)``.
+
+    ``">=5.29,<6"`` → ``((5, 29), (6,))``.
+    """
+    floor: tuple[int, ...] = (0,)
+    ceiling: tuple[int, ...] | None = None
+    for clause in spec.split(","):
+        clause = clause.strip()
+        if clause.startswith(">="):
+            floor = _parse_version(clause[2:])
+        elif clause.startswith("<") and not clause.startswith("<="):
+            ceiling = _parse_version(clause[1:])
+    return floor, ceiling
+
+
+def _pkg_version(pip_name: str) -> str | None:
+    """Installed distribution version for *pip_name*, or None if unknown."""
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            return version(pip_name)
+        except PackageNotFoundError:
+            return None
+    except Exception:  # pragma: no cover — metadata backend unavailable
+        return None
+
+
+def _dep_available(pip_name: str) -> bool:
+    """Presence AND, for version-sensitive deps, a compatible version.
+
+    A presence-only check passes against stale system copies: Fedora's
+    protobuf 3.19.6 satisfies ``find_spec("google.protobuf")`` yet dies at
+    import inside kipy's generated code.  Floors/ceilings come from kipy's
+    own declared requirements (``_REQ_SPECS``).
+    """
+    if not _module_available(import_name(pip_name)):
+        return False
+    spec = _REQ_SPECS.get(pip_name)
+    if spec is None:
+        return True
+    installed = _pkg_version(pip_name)
+    if installed is None:
+        return True  # importable but no distribution metadata — cannot judge
+    floor, ceiling = _spec_range(spec)
+    got = _parse_version(installed)
+    width = max(len(got), len(floor))
+    if got + (0,) * (width - len(got)) < floor + (0,) * (width - len(floor)):
+        return False
+    if ceiling is not None:
+        width = max(len(got), len(ceiling))
+        if got + (0,) * (width - len(got)) >= ceiling + (0,) * (width - len(ceiling)):
+            return False
+    return True
+
+
+def _pip_spec(pip_name: str) -> str:
+    """pip install argument for a dependency (version-pinned when known)."""
+    spec = _REQ_SPECS.get(pip_name)
+    return f"{pip_name}{spec}" if spec else pip_name
+
+
+def _add_deps_dir_to_path() -> None:
+    """Make the deps cache + user site-packages visible, ahead of system site.
+
+    KiCad's embedded interpreter may not run the normal user-site startup,
+    and system package managers may ship stale copies of our dependencies
+    (Fedora's protobuf 3.19.6 rpm is the proven case).  CPython's own
+    ``site.py`` places user site *before* system site-packages; mirror that
+    ordering — cache first (SimSuite-managed, freshest), then user site —
+    so working versions win over stale system copies.  stdlib and KiCad's
+    own modules occupy earlier sys.path slots and are never shadowed.
     """
     candidates = [str(deps_dir())]
     try:
         import site
+
         user_site = site.getusersitepackages()
         if user_site:
             candidates.append(user_site)
     except Exception:
         pass
+
+    # Insertion point: just before the first system site-packages directory.
+    insert_at = len(sys.path)
+    try:
+        import site
+
+        system_dirs = {str(p) for p in site.getsitepackages()}
+        for i, p in enumerate(sys.path):
+            if p in system_dirs:
+                insert_at = i
+                break
+    except Exception:
+        pass
+
+    offset = 0
     for d in candidates:
         if Path(d).is_dir() and d not in sys.path:
-            sys.path.append(d)
+            sys.path.insert(insert_at + offset, d)
+            offset += 1
 
 
 def check_deps() -> tuple[list[str], list[str]]:
     """Return ``(missing_required, missing_optional)`` pip distribution names."""
     _add_deps_dir_to_path()
-    missing_required = [d for d in REQUIRED_DEPS if not _module_available(import_name(d))]
+    missing_required: list[str] = []
+    for d in REQUIRED_DEPS:
+        if not _dep_available(d):
+            missing_required.append(d)
+            spec = _REQ_SPECS.get(d)
+            installed = _pkg_version(d) if spec else None
+            if spec and installed and _module_available(import_name(d)):
+                log.warning(
+                    "Dependency %s present but incompatible: %s (need %s)",
+                    d, installed, spec,
+                )
     missing_optional = [d for d in OPTIONAL_DEPS if not _module_available(import_name(d))]
     return missing_required, missing_optional
 
@@ -240,7 +367,7 @@ def install_missing(
         "install",
         "--target", str(target),
         "--upgrade",
-        *packages,
+        *(_pip_spec(p) for p in packages),
     ]
 
     try:
