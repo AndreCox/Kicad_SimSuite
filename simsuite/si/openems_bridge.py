@@ -393,10 +393,15 @@ class OpenEMSProject:
             _w('    p.CalcPort(sim_path, freq, ref_impedance=50)')
             _w(f'exc_port = port_objs[{excite_only - 1}]')
             _w('den = exc_port.uf_inc')
+            # Relative noise floor: uf_inc/uf_ref absolute magnitudes can be
+            # tiny (truncated coarse-mesh excitation) while their RATIOS are
+            # physically meaningful — an absolute epsilon would zero the whole
+            # column. Scale by the column's own peak instead.
+            _w('den_scale = float(np.max(np.abs(den))) if den.size else 0.0')
             _w('num = np.stack([pi.uf_ref for pi in port_objs], axis=1).astype(complex)')
             _w('s_col = np.divide(num, den[:, None],')
             _w('                  out=np.zeros_like(num),')
-            _w('                  where=np.abs(den)[:, None] > 1e-15)')
+            _w('                  where=np.abs(den)[:, None] > 1e-12 * den_scale)')
             _w(f"np.savez(os.path.join(sim_path, 's_col_{excite_only}.npz'),")
             _w('          freq=freq, s_col=s_col)')
             _w(f'print(f"Column {excite_only}/{{len(port_objs)}} written", flush=True)')

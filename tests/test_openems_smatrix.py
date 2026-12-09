@@ -66,6 +66,8 @@ class TestGenerateScriptExciteOnly(unittest.TestCase):
         script = project.generate_script('/tmp/x', excite_only=1)
         self.assertIn("s_col_1.npz", script)
         self.assertIn('exc_port = port_objs[0]', script)
+        # Relative noise-floor guard (absolute epsilons zero tiny-uf_inc runs)
+        self.assertIn('den_scale', script)
         # The full-matrix Touchstone block must NOT be emitted in this mode.
         self.assertNotIn('if n_ports >= 2:', script)
 
