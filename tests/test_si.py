@@ -167,7 +167,8 @@ class TestOpenEMSProject(unittest.TestCase):
         script = self.project.generate_script()
 
         self.assertIn('openEMS', script)
-        self.assertIn('LumpedPort', script)
+        # Endpoint trace ports are MSLPort (transmission-line port)
+        self.assertIn('MSLPort(CSX, 1', script)
         self.assertIn('port_objs', script)
         self.assertIn('AddMetal', script)
         self.assertIn('AddBox', script)
@@ -190,12 +191,14 @@ class TestOpenEMSProject(unittest.TestCase):
         script = self.project.generate_script()
         self.assertIn('trace_0_CLK', script)
         self.assertIn('trace_1_DQ0', script)
-        self.assertIn('LumpedPort(CSX, 1', script)
-        self.assertIn('LumpedPort(CSX, 2', script)
-        self.assertIn('LumpedPort(CSX, 3', script)
-        self.assertIn('LumpedPort(CSX, 4', script)
+        # All four ports sit at trace ENDPOINTS -> MSLPort; interior ports
+        # would fall back to LumpedPort.
+        self.assertIn('MSLPort(CSX, 1', script)
+        self.assertIn('MSLPort(CSX, 2', script)
+        self.assertIn('MSLPort(CSX, 3', script)
+        self.assertIn('MSLPort(CSX, 4', script)
         self.assertIn('excite=1', script)
-        self.assertIn('priority=20', script)
+        self.assertIn('priority=10', script)
 
     def test_generated_script_valid_python(self):
         net = TraceNet('CLK', [

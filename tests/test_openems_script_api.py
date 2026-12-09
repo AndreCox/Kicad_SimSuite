@@ -14,8 +14,9 @@ when the bindings are installed:
    simulation results) must reference a method/attribute that exists on
    the corresponding installed class.
 3. **Constructor conformance**: the exact ``openEMS(EndCriteria=...,
-   NrTS=...)`` and ``LumpedPort(CSX, num, R, start, stop, 'z', excite=,
-   priority=)`` calls the script emits must execute.
+   NrTS=...)`` and port calls the script emits (``MSLPort(...)`` at
+   trace endpoints, ``LumpedPort(CSX, num, R, start, stop, 'z', excite=,
+   priority=)`` as the interior fallback) must execute.
 4. **End-to-end smoke** (``slow`` marker, deselected by the default test
    command): a coarse real FDTD run through ``OpenEMSProject.run()`` must
    produce a Touchstone file; a coarse real per-port-excitation sweep
@@ -519,6 +520,117 @@ class TestProbePythonVersion(unittest.TestCase):
     def test_probe_missing_interpreter_returns_none(self):
         from simsuite.si.openems_bridge import _probe_python_version
         self.assertIsNone(_probe_python_version('/nonexistent/python-xyz'))
+
+
+class TestPortGeneration(unittest.TestCase):
+    """Port-placement rules in generate_script (text-only, no bindings):
+
+    - ports at trace ENDPOINTS become MSLPort (transmission-line port —
+      the openEMS-tutorial standard) with FeedShift/MeasPlaneShift and
+      priority=10;
+    - interior ports fall back to LumpedPort (vertical gap source);
+    - the MSLPort box must point INTO the line (start = edge, stop =
+      inward) — an earlier bug emitted the end port's box outside it;
+    - single-run S-matrix: measured columns follow the tutorial
+      convention S_ij = p_i.uf_ref / p_exc.uf_inc; unexcited columns are
+      estimated via reciprocity/symmetry (2-port) or zeroed + warning.
+    """
+
+    def _project(self, points, width=0.8):
+        project = OpenEMSProject(OpenEMSConfig(fdtd_resolution=0.2))
+        project.set_stackup(
+            StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]))
+        project.set_board_bounds(0, 0, 6, 4)
+        project.add_ground_plane(3, {3: 0.0})
+        segs = []
+        for i in range(len(points) - 1):
+            (x1, y1), (x2, y2) = points[i], points[i + 1]
+            length = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+            segs.append(TraceSegment('MS', 3, points[i], points[i + 1],
+                                     width, length))
+        net = TraceNet('MS', segs)
+        project.add_microstrip_trace(net, {3: 0.8})
+        return project, net
+
+    def _port_lines(self, script):
+        return [ln for ln in script.splitlines()
+                if 'MSLPort(CSX' in ln or 'LumpedPort(CSX' in ln]
+
+    def test_endpoint_ports_become_mslport(self):
+        project, net = self._project([(1.0, 2.0), (5.0, 2.0)])
+        project.add_trace_ports(net, excite_port_at_start=True)
+        script = project.generate_script('/tmp/x')
+        lines = self._port_lines(script)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all('MSLPort(CSX' in ln for ln in lines), lines)
+        # Port 1 at the start edge (x=1): box runs x 1.0 -> 3.0 (inward +x)
+        self.assertIn(
+            '_p = MSLPort(CSX, 1, trace_0, (1.0000, 1.6000, 0.8000), '
+            '(3.0000, 2.4000, 0.0000), "x", "z", excite=1, '
+            'FeedShift=0.4000, MeasPlaneShift=1.6000, priority=10)', script)
+        # Port 2 at the end edge (x=5): start x=5, stop x=3 -> INSIDE the line
+        self.assertIn(
+            '_p = MSLPort(CSX, 2, trace_0, (5.0000, 1.6000, 0.8000), '
+            '(3.0000, 2.4000, 0.0000), "x", "z", excite=0, '
+            'FeedShift=0.4000, MeasPlaneShift=1.6000, priority=10)', script)
+        # Port-edge extensions carry the line into the PML so the ports see
+        # a matched continuation instead of open-end reflections.
+        self.assertIn(
+            'trace_0.AddBox(start=(-7.0000, 1.6000, 0.8000), '
+            'stop=(1.0000, 2.4000, 0.8000), priority=10)', script)
+        self.assertIn(
+            'trace_0.AddBox(start=(5.0000, 1.6000, 0.8000), '
+            'stop=(13.0000, 2.4000, 0.8000), priority=10)', script)
+
+    def test_interior_port_falls_back_to_lumpedport(self):
+        project, net = self._project([(1.0, 2.0), (3.0, 2.0), (5.0, 2.0)])
+        from simsuite.si.openems_bridge import SimulationPort
+        project._ports.append(SimulationPort(1, 'MS', 3.0, 2.0, 50.0, True))
+        script = project.generate_script('/tmp/x')
+        lines = self._port_lines(script)
+        self.assertEqual(len(lines), 1)
+        self.assertIn(
+            '_p = LumpedPort(CSX, 1, 50.0, (3.0000, 1.6000, 0), '
+            '(3.0000, 2.4000, 0.8000), "z", excite=1, priority=20)', script)
+        # Interior port: no PML-boundary extensions (trace continues past it)
+        self.assertNotIn('trace_0.AddBox(start=(-7.0000', script)
+        self.assertNotIn('trace_0.AddBox(start=(13.0000', script)
+
+    def test_y_directed_trace_port_uses_y_propagation(self):
+        project, net = self._project([(2.0, 1.0), (2.0, 3.5)])
+        project.add_trace_ports(net, excite_port_at_start=True)
+        script = project.generate_script('/tmp/x')
+        lines = self._port_lines(script)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all('MSLPort(CSX' in ln for ln in lines), lines)
+        self.assertIn('"y", "z"', script)
+        # Port 1 at the y=1.0 edge: start y=1.0, stop y=2.4 (inward +y)
+        self.assertIn(
+            '_p = MSLPort(CSX, 1, trace_0, (1.6000, 1.0000, 0.8000), '
+            '(2.4000, 2.4000, 0.0000), "y", "z", excite=1, ', lines[0])
+        # y-directed extensions run to the y domain boundaries
+        self.assertIn(
+            'trace_0.AddBox(start=(1.6000, -7.0000, 0.8000), '
+            'stop=(2.4000, 1.0000, 0.8000), priority=10)', script)
+        self.assertIn(
+            'trace_0.AddBox(start=(1.6000, 3.5000, 0.8000), '
+            'stop=(2.4000, 11.0000, 0.8000), priority=10)', script)
+
+    def test_single_run_smatrix_column_estimation(self):
+        project, net = self._project([(1.0, 2.0), (5.0, 2.0)])
+        project.add_trace_ports(net, excite_port_at_start=True)
+        script = project.generate_script('/tmp/x')
+        compile(script, '<generated>', 'exec')  # must stay valid Python
+        # Measured columns: tutorial convention
+        self.assertIn('s[:, :, j] = np.divide(num, den[:, None],', script)
+        # Unexcited column estimated via reciprocity + port symmetry (2-port)
+        self.assertIn('s[:, 1 - j, j] = s[:, j, 1 - j]', script)
+        self.assertIn('s[:, j, j] = s[:, 1 - j, 1 - j]', script)
+        # N>2 zero-columns warn; 2-port estimates get a NOTE; Touchstone
+        # header documents which ports were excited.
+        self.assertIn('WARNING: S-column', script)
+        self.assertIn('run run_smatrix()', script)
+        self.assertIn('! Excited port(s):', script)
 
 
 if __name__ == '__main__':

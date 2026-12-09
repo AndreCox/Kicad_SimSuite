@@ -54,12 +54,15 @@ class TestGenerateScriptExciteOnly(unittest.TestCase):
     def test_excite_only_marks_exactly_one_port(self):
         project = _build_two_port_project()
         script = project.generate_script('/tmp/x', excite_only=2)
-        lumped = [ln for ln in script.splitlines() if 'LumpedPort(CSX' in ln]
-        self.assertEqual(len(lumped), 2)
-        excited = [ln for ln in lumped if 'excite=1' in ln]
+        # Endpoint ports are emitted as MSLPort (LumpedPort is the
+        # interior-port fallback) — match either constructor.
+        ports = [ln for ln in script.splitlines()
+                 if 'MSLPort(CSX' in ln or 'LumpedPort(CSX' in ln]
+        self.assertEqual(len(ports), 2)
+        excited = [ln for ln in ports if 'excite=1' in ln]
         self.assertEqual(len(excited), 1, 'exactly one port must be excited')
-        self.assertIn('LumpedPort(CSX, 2,', excited[0])
-        self.assertIn('excite=0', [ln for ln in lumped if 'LumpedPort(CSX, 1,' in ln][0])
+        self.assertIn('MSLPort(CSX, 2,', excited[0])
+        self.assertIn('excite=0', [ln for ln in ports if 'MSLPort(CSX, 1,' in ln][0])
 
     def test_excite_only_writes_column_npz_not_touchstone(self):
         project = _build_two_port_project()
@@ -74,11 +77,16 @@ class TestGenerateScriptExciteOnly(unittest.TestCase):
     def test_default_mode_unchanged(self):
         project = _build_two_port_project()
         script = project.generate_script('/tmp/x')
-        lumped = [ln for ln in script.splitlines() if 'LumpedPort(CSX' in ln]
-        excited = [ln for ln in lumped if 'excite=1' in ln]
+        ports = [ln for ln in script.splitlines()
+                 if 'MSLPort(CSX' in ln or 'LumpedPort(CSX' in ln]
+        excited = [ln for ln in ports if 'excite=1' in ln]
         self.assertEqual(len(excited), 1)
-        self.assertIn('LumpedPort(CSX, 1,', excited[0])  # add_trace_ports default
-        self.assertIn('if n_ports >= 2:', script)
+        self.assertIn('MSLPort(CSX, 1,', excited[0])  # add_trace_ports default
+        # Unified single-run S-matrix block (any port count) writing one
+        # Touchstone file; unexcited columns estimated/warned; no per-column
+        # npz in default mode.
+        self.assertIn('f"port.s{n_ports}p"', script)
+        self.assertIn('unmeasured', script)
         self.assertNotIn('s_col_', script)
 
     def test_excite_only_out_of_range_raises(self):

@@ -197,9 +197,13 @@ class OpenEMSProject:
         single port: the run then contributes exactly one COLUMN of the
         S-matrix and serializes it to ``s_col_<n>.npz`` for assembly by
         :meth:`run_smatrix`. When None, every port flagged ``excite`` is
-        excited in the single run and the full-matrix Touchstone is written
-        directly (columns of unexcited ports are NOT meaningful in that mode
-        — use run_smatrix for a complete N-port S-matrix).
+        excited in the single run; measured columns follow the openEMS
+        tutorial convention ``S_ij = p_i.uf_ref / p_exc.uf_inc``. Columns
+        of unexcited ports cannot be measured in one run — for 2-port
+        projects they are estimated via reciprocity + port symmetry (noted
+        in the Touchstone header and stdout); for larger N they are zero
+        with a stdout warning. Use :meth:`run_smatrix` for the exact
+        N-port matrix.
         """
         cfg = self._config
         if excite_only is not None:
@@ -215,7 +219,7 @@ class OpenEMSProject:
         _w('import os, sys')
         _w('from openEMS import openEMS')
         _w('from CSXCAD import ContinuousStructure')
-        _w('from openEMS.ports import LumpedPort')
+        _w('from openEMS.ports import LumpedPort, MSLPort')
         _w('')
         _w(f'sim_path = {sim_path!r}')
         _w(f'os.makedirs(sim_path, exist_ok=True)')
@@ -336,9 +340,11 @@ class OpenEMSProject:
 
         sig_traces = [t for t in self._traces if not t.is_reference]
         trace_by_name: dict[str, SimulationTrace] = {t.net_name: t for t in sig_traces}
+        trace_var_by_name: dict[str, str] = {}
         for idx, t in enumerate(sig_traces):
             safe_name = t.net_name.replace(' ', '_').replace('.', '_').replace('/', '_')
             _w(f'trace_{idx} = CSX.AddMetal("trace_{idx}_{safe_name}")')
+            trace_var_by_name[t.net_name] = f'trace_{idx}'
             pts = t.points
             for k in range(len(pts) - 1):
                 x1, y1 = pts[k]
@@ -358,15 +364,22 @@ class OpenEMSProject:
                    f'stop=({max(xs):.4f}, {max(ys):.4f}, {t.z_mm:.4f}), priority=10)')
         _w('')
 
-        _w('# ----- Ports (LumpedPort objects) -----')
+        _w('# ----- Ports -----')
+        _w('# Trace-END ports use MSLPort (transmission-line port: planar E/H')
+        _w('# probes at a measurement plane, auto Z_ref extraction — the')
+        _w('# openEMS-tutorial standard, e.g. Tutorials/MSL_NotchFilter.py).')
+        _w('# Interior ports fall back to LumpedPort (vertical gap source).')
         _w('port_objs = []')
+        gnd_zs = [t.z_mm for t in ref_traces]
         for port in self._ports:
             t = trace_by_name.get(port.net_name)
             if t is None or len(t.points) < 1:
                 continue
             pts = t.points
-            nearest = min(pts, key=lambda p: math.hypot(p[0] - port.x_mm, p[1] - port.y_mm))
-            port_x, port_y = nearest
+            near_idx = min(range(len(pts)),
+                           key=lambda k: math.hypot(pts[k][0] - port.x_mm,
+                                                    pts[k][1] - port.y_mm))
+            port_x, port_y = pts[near_idx]
             w = t.width_mm
             z_top = t.z_mm
             port_num = port.number
@@ -375,10 +388,85 @@ class OpenEMSProject:
                 excite_val = 1 if port.number == excite_only else 0
             else:
                 excite_val = 1 if port.excite else 0
-            _w(f'_p = LumpedPort(CSX, {port_num}, {R}, '
-               f'({port_x:.4f}, {port_y - w/2:.4f}, 0), '
-               f'({port_x:.4f}, {port_y + w/2:.4f}, {z_top:.4f}), '
-               f'"z", excite={excite_val}, priority=20)')
+            # Inward direction at a trace ENDPOINT — MSLPort orients its
+            # feed/measurement planes from sign(stop - start), so start is
+            # the line edge and stop points INTO the trace. Getting this
+            # backwards would put the port box outside the line.
+            inward = None
+            seg_len = 0.0
+            if len(pts) >= 2:
+                if near_idx == 0:
+                    inward = (pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+                elif near_idx == len(pts) - 1:
+                    inward = (pts[-2][0] - pts[-1][0], pts[-2][1] - pts[-1][1])
+                if inward is not None:
+                    seg_len = math.hypot(*inward)
+            if inward is not None and seg_len >= max(4.0 * res, 0.4):
+                if abs(inward[0]) >= abs(inward[1]):
+                    prop_axis = 'x'
+                    dir_sign = 1 if inward[0] >= 0 else -1
+                else:
+                    prop_axis = 'y'
+                    dir_sign = 1 if inward[1] >= 0 else -1
+                feed_shift = max(2.0 * res, 0.2)
+                meas_shift = 0.4 * seg_len
+                meas_shift = max(meas_shift, feed_shift + 2.0 * res)
+                meas_shift = min(meas_shift, 0.7 * seg_len)
+                depth = min(meas_shift + 2.0 * res, seg_len)
+                # Voltage probe spans the trace plane down to the ground plane
+                z_bot = 0.0
+                for gz in gnd_zs:
+                    if abs(gz - z_top) > 1e-9:
+                        z_bot = gz
+                        break
+                if prop_axis == 'x':
+                    start = (port_x, port_y - w / 2, z_top)
+                    stop = (port_x + dir_sign * depth, port_y + w / 2, z_bot)
+                else:
+                    start = (port_x - w / 2, port_y, z_top)
+                    stop = (port_x + w / 2, port_y + dir_sign * depth, z_bot)
+                metal_var = trace_var_by_name.get(port.net_name, 'trace_0')
+                _w(f'_p = MSLPort(CSX, {port_num}, {metal_var}, '
+                   f'({start[0]:.4f}, {start[1]:.4f}, {start[2]:.4f}), '
+                   f'({stop[0]:.4f}, {stop[1]:.4f}, {stop[2]:.4f}), '
+                   f'"{prop_axis}", "z", excite={excite_val}, '
+                   f'FeedShift={feed_shift:.4f}, '
+                   f'MeasPlaneShift={meas_shift:.4f}, priority=10)')
+                # Port-edge extension: carry the trace metal from the port
+                # edge outward to the domain boundary so the port sees a
+                # continuous line that the PML absorbs. Without it the
+                # trace ends in open air just behind the feed and the
+                # open-end reflection inflates |S11| toward 1 (A/B verified
+                # on a 4mm demo line: 0.985 -> 0.089 at 0.5 GHz).
+                if prop_axis == 'x':
+                    y0, y1 = port_y - w / 2, port_y + w / 2
+                    if dir_sign > 0:
+                        x_bnd = x_min - pad
+                        if port_x - x_bnd > res:
+                            _w(f'{metal_var}.AddBox(start=({x_bnd:.4f}, {y0:.4f}, {z_top:.4f}), '
+                               f'stop=({port_x:.4f}, {y1:.4f}, {z_top:.4f}), priority=10)')
+                    else:
+                        x_bnd = x_max + pad
+                        if x_bnd - port_x > res:
+                            _w(f'{metal_var}.AddBox(start=({port_x:.4f}, {y0:.4f}, {z_top:.4f}), '
+                               f'stop=({x_bnd:.4f}, {y1:.4f}, {z_top:.4f}), priority=10)')
+                else:
+                    x0, x1 = port_x - w / 2, port_x + w / 2
+                    if dir_sign > 0:
+                        y_bnd = y_min - pad
+                        if port_y - y_bnd > res:
+                            _w(f'{metal_var}.AddBox(start=({x0:.4f}, {y_bnd:.4f}, {z_top:.4f}), '
+                               f'stop=({x1:.4f}, {port_y:.4f}, {z_top:.4f}), priority=10)')
+                    else:
+                        y_bnd = y_max + pad
+                        if y_bnd - port_y > res:
+                            _w(f'{metal_var}.AddBox(start=({x0:.4f}, {port_y:.4f}, {z_top:.4f}), '
+                               f'stop=({x1:.4f}, {y_bnd:.4f}, {z_top:.4f}), priority=10)')
+            else:
+                _w(f'_p = LumpedPort(CSX, {port_num}, {R}, '
+                   f'({port_x:.4f}, {port_y - w / 2:.4f}, 0), '
+                   f'({port_x:.4f}, {port_y + w / 2:.4f}, {z_top:.4f}), '
+                   f'"z", excite={excite_val}, priority=20)')
             _w('port_objs.append(_p)')
         _w('')
 
@@ -444,51 +532,53 @@ class OpenEMSProject:
             _w('print("SIMULATION COMPLETE", flush=True)')
             return '\n'.join(lines)
         _w('n_ports = len(port_objs)')
-        _w('if n_ports >= 2:')
-        _w(f'    freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
-        _w('    for p in port_objs:')
-        _w('        p.CalcPort(sim_path, freq, ref_impedance=50)')
+        _w(f'freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
+        _w('for p in port_objs:')
+        _w('    p.CalcPort(sim_path, freq, ref_impedance=50)')
         _w('')
-        _w('    # Calculate S-parameters')
-        _w('    n = n_ports')
-        _w('    s = np.zeros((len(freq), n, n), dtype=complex)')
-        _w('    for i, pi in enumerate(port_objs):')
-        _w('        for j, pj in enumerate(port_objs):')
-        _w('            if i == j:')
-        _w('                # reflection: S_ii = V_ref_i / V_inc_i')
-        _w('                s[:, i, j] = pj.uf_ref / pj.uf_inc')
-        _w('            else:')
-        _w('                # S_ij when port j is excited')
-        _w('                s[:, i, j] = pi.uf_ref / pj.uf_inc')
+        _w('# S_ij of excited port j: S_ij = p_i.uf_ref / p_j.uf_inc')
+        _w('# (openEMS tutorial convention, e.g. MSL_NotchFilter.py).')
+        _w('n = n_ports')
+        _w('s = np.zeros((len(freq), n, n), dtype=complex)')
+        _w('exc_idx = [k for k, p in enumerate(port_objs) if p.excite]')
+        _w('if not exc_idx:')
+        _w('    exc_idx = [0]')
+        _w('for j in exc_idx:')
+        _w('    den = port_objs[j].uf_inc')
+        _w('    den_scale = float(np.max(np.abs(den))) if den.size else 0.0')
+        _w('    num = np.stack([pi.uf_ref for pi in port_objs], axis=1).astype(complex)')
+        _w('    s[:, :, j] = np.divide(num, den[:, None],')
+        _w('                          out=np.zeros_like(num),')
+        _w('                          where=np.abs(den)[:, None] > 1e-12 * den_scale)')
+        _w('# Columns of UNexcited ports cannot be measured in a single run:')
+        _w('# 2-port -> estimate via reciprocity (S_ij = S_ji) + port symmetry')
+        _w('# (S_jj = S_ii); larger N -> zero + stdout warning.')
+        _w('unmeasured = [j for j in range(n) if j not in exc_idx]')
+        _w('for j in unmeasured:')
+        _w('    if n == 2 and (1 - j) in exc_idx:')
+        _w('        s[:, 1 - j, j] = s[:, j, 1 - j]')
+        _w('        s[:, j, j] = s[:, 1 - j, 1 - j]')
+        _w('    else:')
+        _w('        print(f"WARNING: S-column {j + 1} is zero - port {j + 1} was not excited in this single run; use run_smatrix() for the full N-port matrix", flush=True)')
+        _w('if unmeasured and n == 2:')
+        _w('    print("NOTE: single-run mode - unexcited column(s) estimated via reciprocity/symmetry; run run_smatrix() for exact values", flush=True)')
         _w('')
-        _w('    # Write Touchstone file')
-        _w('    ts_path = os.path.join(sim_path, f"port.s{n_ports}p")')
-        _w('    header = f"# GHz S MA R 50\\n"')
-        _w('    with open(ts_path, "w") as fh:')
-        _w('        fh.write(f"! Generated by KiCad SimSuite openEMS\\n")')
-        _w('        fh.write(header)')
-        _w('        for k in range(len(freq)):')
-        _w('            line = f"{freq[k]/1e9:.9f}"')
-        _w('            for j in range(n_ports):')
-        _w('                for i in range(n_ports):')
-        _w('                    mag = abs(s[k, i, j])')
-        _w('                    ang = np.angle(s[k, i, j], deg=True)')
-        _w('                    line += f" {mag:.10f} {ang:.6f}"')
-        _w('            fh.write(line + "\\n")')
-        _w('    print(f"Touchstone written: {ts_path}", flush=True)')
-        _w('elif n_ports == 1:')
-        _w(f'    freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
-        _w('    port_objs[0].CalcPort(sim_path, freq, ref_impedance=50)')
-        _w('    s11 = port_objs[0].uf_ref / port_objs[0].uf_inc')
-        _w('    ts_path = os.path.join(sim_path, "port.s1p")')
-        _w('    with open(ts_path, "w") as fh:')
-        _w('        fh.write("! Generated by KiCad SimSuite openEMS\\n")')
-        _w('        fh.write("# GHz S MA R 50\\n")')
-        _w('        for k in range(len(freq)):')
-        _w('            mag = abs(s11[k])')
-        _w('            ang = np.angle(s11[k], deg=True)')
-        _w('            fh.write(f"{freq[k]/1e9:.9f} {mag:.10f} {ang:.6f}\\n")')
-        _w('    print(f"Touchstone written: {ts_path}", flush=True)')
+        _w('# Write Touchstone file')
+        _w('ts_path = os.path.join(sim_path, f"port.s{n_ports}p")')
+        _w('with open(ts_path, "w") as fh:')
+        _w('    fh.write("! Generated by KiCad SimSuite openEMS\\n")')
+        _w('    fh.write(f"! Excited port(s): {[k + 1 for k in exc_idx]}; ")')
+        _w('    fh.write("! unexcited columns estimated (reciprocity/symmetry) or zero; run run_smatrix() for the exact matrix\\n")')
+        _w('    fh.write("# GHz S MA R 50\\n")')
+        _w('    for k in range(len(freq)):')
+        _w('        line = f"{freq[k]/1e9:.9f}"')
+        _w('        for j in range(n_ports):')
+        _w('            for i in range(n_ports):')
+        _w('                mag = abs(s[k, i, j])')
+        _w('                ang = np.angle(s[k, i, j], deg=True)')
+        _w('                line += f" {mag:.10f} {ang:.6f}"')
+        _w('        fh.write(line + "\\n")')
+        _w('print(f"Touchstone written: {ts_path}", flush=True)')
         _w('print("SIMULATION COMPLETE", flush=True)')
 
         return '\n'.join(lines)
