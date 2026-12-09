@@ -14,7 +14,7 @@
   "baseline_tests": "86 passed",
   "photos_dir": "overnight-reports/figs",
   "openems": {
-    "status": "building (restart #3 ~03:25 EST: master branches, repos wiped for fresh clone; track via pgrep -f build_openems)",
+    "status": "building (restart #4 ~03:30 EST: CSXCAD master v0.8 built+installed OK; openEMS master compiling — CPATH export added for fparser includes (upstream cmake omits them); worker cycle also added FPARSER_ROOT_DIR; incremental resume; track via pgrep -f build_openems)",
     "build_log": "/home/andre/.hermes/cache/scratch/simsuite-overnight/openems-build.log",
     "install_prefix": "/home/andre/.local/openems",
     "bg_session": "proc_d3957e89bd35 (restart #1, superseded — use pgrep -f build_openems)",
