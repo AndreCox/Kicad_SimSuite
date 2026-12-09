@@ -270,6 +270,102 @@ class TestGeneratedScriptApiConformance(unittest.TestCase):
                             'attributes nor source documentation for them')
 
 
+class TestMeshRefinementAndDumpWiring(unittest.TestCase):
+    """Regression pins for the 3D-field-plot fixes (2026-12-09):
+
+    - uniform ~res background grid across the WHOLE domain (the old scheme
+      refined only around trace endpoints, leaving 10+ mm cells across long
+      trace middles and in the PML region),
+    - an air gap above the highest metal in BOTH the z mesh and the dump
+      box (microstrip fringing fields live above the trace),
+    - dump OverSampling actually written into the script — the old
+      ``dump_interval`` config field was never emitted, so runs shorter than
+      one Nyquist interval produced almost no field snapshots.
+
+    These checks exec the generated mesh section against a recording grid,
+    so they need no openEMS bindings.
+    """
+
+    def _script(self, **cfg_kw):
+        cfg = OpenEMSConfig(**cfg_kw)
+        project = OpenEMSProject(cfg)
+        project.set_stackup(
+            StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]))
+        project.set_board_bounds(0, 0, 6, 4)
+        project.add_ground_plane(3, {3: 0.0})
+        net = TraceNet('MS', [
+            TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0), 0.3, 4.0),
+        ])
+        project.add_microstrip_trace(net, {3: 0.8})
+        project.add_trace_ports(net, excite_port_at_start=True)
+        with tempfile.TemporaryDirectory(prefix='simsuite_mesh_') as d:
+            return project.generate_script(sim_path=d)
+
+    @staticmethod
+    def _exec_mesh_section(script):
+        """Run the generated '# ----- Mesh' section with a recording grid."""
+        start = script.index('# ----- Mesh')
+        end = script.index('# ----- Materials')
+
+        class _Grid:
+            def __init__(self):
+                self.lines = {'x': [], 'y': [], 'z': []}
+
+            def AddLine(self, axis, value):
+                self.lines[axis].append(float(value))
+
+        grid = _Grid()
+        ns = {'np': np, 'mesh': grid}
+        exec(compile(script[start:end], '<mesh-section>', 'exec'), ns)
+        return grid.lines
+
+    def test_uniform_grid_covers_domain_without_giant_cells(self):
+        res = 0.5
+        lines = self._exec_mesh_section(self._script(fdtd_resolution=res))
+        xs = sorted(lines['x'])
+        ys = sorted(lines['y'])
+        # add_ground_plane() defaults to a -5..11 x -5..9 extent (board
+        # bounds do not constrain it); pad = max(10*res, 2.0) = 5.0 on top
+        # -> domain x [-10, 16], y [-10, 14].
+        self.assertAlmostEqual(min(xs), -10.0, places=3)
+        self.assertAlmostEqual(max(xs), 16.0, places=3)
+        dx = np.diff(xs)
+        self.assertLess(dx.max(), res * 1.01,
+                        f'giant cell in x: max spacing {dx.max():.3f} mm')
+        self.assertGreater(dx.min(), 1e-6)
+        dy = np.diff(ys)
+        self.assertLess(dy.max(), res * 1.01)
+        self.assertGreater(dy.min(), 1e-6)
+
+    def test_z_mesh_has_air_gap_above_trace_and_metal_planes(self):
+        res = 0.5
+        script = self._script(fdtd_resolution=res)
+        zs = sorted(self._exec_mesh_section(script)['z'])
+        # Substrate/trace plane (0.8) lands exactly on a mesh line.
+        self.assertTrue(any(abs(v - 0.8) < 1e-9 for v in zs),
+                        f'trace plane 0.8 missing from z lines: {zs}')
+        # Air gap = max(4*res, 1.0) = 2.0 mm above the highest metal.
+        self.assertAlmostEqual(max(zs), 0.8 + 2.0, places=6)
+        # No duplicate/near-duplicate lines (degenerate cells).
+        self.assertTrue(all(b - a > 1e-9 for a, b in zip(zs, zs[1:])),
+                        f'non-increasing z lines: {zs}')
+
+    def test_dump_box_extends_into_air_gap(self):
+        script = self._script(fdtd_resolution=0.5)
+        # z_air_top = 0.8 + max(4*0.5, 1.0) = 2.8 must be the dump box stop.
+        self.assertRegex(
+            script,
+            r'dump_[eh]\.AddBox\(start=\([^)]+\),\s*stop=\([^)]+,\s*2\.8000\),\s*priority=0\)')
+
+    def test_dump_over_sampling_written_to_script(self):
+        script = self._script(fdtd_resolution=0.5, dump_over_sampling=8)
+        self.assertIn('dump_e.SetOverSampling(8)', script)
+        self.assertIn('dump_h.SetOverSampling(8)', script)
+        default = self._script(fdtd_resolution=0.5)
+        self.assertIn('dump_e.SetOverSampling(4)', default)
+        self.assertIn('dump_h.SetOverSampling(4)', default)
+
+
 @pytest.mark.slow
 class TestOpenEMSEndToEndSmokeReal(unittest.TestCase):
     def setUp(self):
@@ -287,7 +383,7 @@ class TestOpenEMSEndToEndSmokeReal(unittest.TestCase):
             max_timesteps=1500,
             boundary_pml_cells=4,
             dump_fields=True,
-            dump_interval=5,
+            dump_over_sampling=8,
         )
         project = OpenEMSProject(cfg)
         project.set_stackup(
@@ -336,7 +432,7 @@ class TestOpenEMSSMatrixEndToEndReal(unittest.TestCase):
             max_timesteps=1500,
             boundary_pml_cells=4,
             dump_fields=True,
-            dump_interval=5,
+            dump_over_sampling=8,
         )
         project = OpenEMSProject(cfg)
         project.set_stackup(

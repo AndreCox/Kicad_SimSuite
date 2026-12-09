@@ -28,7 +28,11 @@ class OpenEMSConfig:
     max_timesteps: int = 100000
     dump_fields: bool = True
     dump_file_type: str = 'hdf5'
-    dump_interval: int = 10
+    # TD field snapshots per excitation period. openEMS schedules dumps every
+    # Nyquist/OverSampling timesteps (Nyquist = timesteps per excitation
+    # period), so this is the only knob the solver exposes for dump density.
+    # 4 = openEMS global default.
+    dump_over_sampling: int = 4
 
 
 @dataclass
@@ -238,32 +242,57 @@ class OpenEMSProject:
             x_min, x_max = min(all_x), max(all_x)
             y_min, y_max = min(all_y), max(all_y)
 
-        pad = max(cfg.fdtd_resolution * 10, 2.0)
+        res = max(cfg.fdtd_resolution, 1e-6)
+        pad = max(res * 10, 2.0)
 
         _w('# ----- Mesh: extend bounds for PML -----')
-        _w(f'x_ext = np.array([{x_min - pad:.3f}, {x_max + pad:.3f}])')
-        _w(f'y_ext = np.array([{y_min - pad:.3f}, {y_max + pad:.3f}])')
-
-        for trace in self._traces:
-            if trace.is_reference:
-                continue
-            w = trace.width_mm
-            for pt in trace.points:
-                x, y = pt
-                _w(f'x_ext = np.unique(np.concatenate([x_ext, np.linspace({x - w:.4f}, {x + w:.4f}, 5)]))')
-                _w(f'y_ext = np.unique(np.concatenate([y_ext, np.linspace({y - w:.4f}, {y + w:.4f}, 5)]))')
-
+        # Uniform ~res-spaced background grid across the whole domain. The
+        # old scheme refined only around trace endpoints, which left giant
+        # cells (10+ mm) across long trace middles and in the PML region —
+        # CFL is set by the smallest cell, so the big cells bought nothing
+        # but inaccuracy and poor PML absorption.
+        _w(f'n_x = max(1, int(np.ceil(({x_max + pad:.4f} - ({x_min - pad:.4f})) / {res:.4f})))')
+        _w(f'x_ext = np.linspace({x_min - pad:.4f}, {x_max + pad:.4f}, n_x + 1)')
+        _w(f'n_y = max(1, int(np.ceil(({y_max + pad:.4f} - ({y_min - pad:.4f})) / {res:.4f})))')
+        _w(f'y_ext = np.linspace({y_min - pad:.4f}, {y_max + pad:.4f}, n_y + 1)')
         _w('for x in x_ext: mesh.AddLine("x", x)')
         _w('for y in y_ext: mesh.AddLine("y", y)')
         # Vertical mesh must span every metal plane (ports run from z=0 up
         # to the trace z) and never collapse to fewer than 3 lines.
         z_mesh_top = self._substrate_top_z
-        sig_zs = [t.z_mm for t in self._traces if not t.is_reference]
-        if sig_zs:
-            z_mesh_top = max(z_mesh_top, max(sig_zs))
+        all_zs = [t.z_mm for t in self._traces]
+        if all_zs:
+            z_mesh_top = max(z_mesh_top, max(all_zs))
         if z_mesh_top <= 0:
             z_mesh_top = 0.8  # matches the no-stackup substrate default
-        _w(f'for z in np.linspace(0, {z_mesh_top:.3f}, max(5, int({z_mesh_top:.3f} / {cfg.fdtd_resolution}) + 2)):')
+        _w(f'for z in np.linspace(0, {z_mesh_top:.3f}, max(5, int({z_mesh_top:.3f} / {res:.4f}) + 2)):')
+        _w('    mesh.AddLine("z", z)')
+        # Metal/dielectric interface planes that miss the uniform z grid get
+        # their own line — but only when far enough from it that the extra
+        # line cannot create a degenerate (near-zero-width) cell.
+        n_base_z = max(5, int(z_mesh_top / res) + 2)
+        base_z = np.linspace(0, z_mesh_top, n_base_z)
+        base_z_spacing = z_mesh_top / (n_base_z - 1) if n_base_z > 1 else z_mesh_top
+        plane_zs = {t.z_mm for t in self._traces}
+        if self._stackup and self._stackup.layers:
+            z_cum = 0.0
+            for d in self._stackup.layers:
+                z_cum += d.thickness_mm
+                plane_zs.add(z_cum)
+        extra_z = [round(float(p), 6) for p in sorted(plane_zs)
+                   if 0.0 < p < z_mesh_top
+                   and float(np.min(np.abs(base_z - p))) > base_z_spacing / 4.0]
+        if extra_z:
+            _w(f'for z in {extra_z!r}:')
+            _w('    mesh.AddLine("z", z)')
+        # Air gap above the highest metal: microstrip fringing/radiated
+        # fields live ABOVE the trace, so the mesh and the dump box must
+        # extend past it — the top PML then absorbs the outgoing wave
+        # instead of the domain ending exactly at the trace plane.
+        air_gap = max(4.0 * res, 1.0)
+        z_air_top = z_mesh_top + air_gap
+        n_air = max(1, int(math.ceil(air_gap / res)))
+        _w(f'for z in np.linspace({z_mesh_top:.3f}, {z_air_top:.3f}, {n_air + 1})[1:]:')
         _w('    mesh.AddLine("z", z)')
         _w('')
 
@@ -355,19 +384,26 @@ class OpenEMSProject:
 
         if cfg.dump_fields:
             ft = 1 if cfg.dump_file_type.lower() == 'hdf5' else 0
+            # openEMS schedules TD snapshots every Nyquist/OverSampling
+            # timesteps (Nyquist = timesteps per excitation period), so
+            # OverSampling is the only knob for dump density. 4 = solver
+            # default; higher = more snapshots per period (bigger files).
+            overs = max(1, int(cfg.dump_over_sampling))
             _w('# ----- Field dumps -----')
             _w('dump_e = CSX.AddDump("Efield")')
             _w(f'dump_e.SetDumpType(0)')
             _w(f'dump_e.SetDumpMode(0)')
             _w(f'dump_e.SetFileType({ft})')
+            _w(f'dump_e.SetOverSampling({overs})')
             _w(f'dump_e.AddBox(start=({x_min - pad:.2f}, {y_min - pad:.2f}, 0), '
-               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_mesh_top:.4f}), priority=0)')
+               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_air_top:.4f}), priority=0)')
             _w('dump_h = CSX.AddDump("Hfield")')
             _w(f'dump_h.SetDumpType(1)')
             _w(f'dump_h.SetDumpMode(0)')
             _w(f'dump_h.SetFileType({ft})')
+            _w(f'dump_h.SetOverSampling({overs})')
             _w(f'dump_h.AddBox(start=({x_min - pad:.2f}, {y_min - pad:.2f}, 0), '
-               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_mesh_top:.4f}), priority=0)')
+               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_air_top:.4f}), priority=0)')
             _w('')
 
         _w('# ----- Excitation & BC -----')
