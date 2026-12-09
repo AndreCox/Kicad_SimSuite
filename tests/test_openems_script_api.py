@@ -274,24 +274,29 @@ class TestOpenEMSEndToEndSmokeReal(unittest.TestCase):
             self.skipTest('openEMS bindings not installed')
 
     def test_coarse_fdtd_run_produces_touchstone(self):
+        # Mirrors the cycle-4 proven smoke geometry/config exactly, but
+        # leaves substrate_top_z_mm at its 0 default so the stackup-derived
+        # path is exercised (the production UI callers never pass it).
         cfg = OpenEMSConfig(
             fdtd_resolution=1.0,
-            max_freq_ghz=2.0,
+            max_freq_ghz=1.0,
+            end_criteria=1e-2,
+            max_timesteps=1500,
             boundary_pml_cells=4,
-            end_criteria=0.05,
-            max_timesteps=500,
-            dump_fields=False,
+            dump_fields=True,
+            dump_interval=5,
         )
         project = OpenEMSProject(cfg)
         project.set_stackup(
             StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]),
         )
-        net = TraceNet('CLK', [
-            TraceSegment('CLK', 3, (2, 2), (8, 2), 0.3, 6.0),
+        project.set_board_bounds(0, 0, 6, 4)
+        project.add_ground_plane(3, {3: 0.0})
+        net = TraceNet('MS', [
+            TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0), 0.3, 0.8),
         ])
         project.add_microstrip_trace(net, {3: 0.8})
-        project.add_ground_plane(3, {3: 0.8})
-        project.add_trace_ports(net)
+        project.add_trace_ports(net, excite_port_at_start=True)
         with tempfile.TemporaryDirectory(prefix='simsuite_e2e_') as sim_path:
             result = project.run(sim_path=sim_path, timeout=480)
             self.assertTrue(result.success,

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import math
+import sys
 import textwrap
 import subprocess
 import tempfile
@@ -377,8 +378,14 @@ class OpenEMSProject:
 
         return '\n'.join(lines)
 
-    def run(self, python_bin: str = 'python3', sim_path: str = '/tmp/simsuite_openems',
+    def run(self, python_bin: str | None = None, sim_path: str = '/tmp/simsuite_openems',
             timeout: int = 600) -> SimulationResult:
+        # Default to the interpreter running SimSuite: the openEMS Python
+        # bindings are built for a specific CPython ABI, and a bare
+        # 'python3' on PATH can be a different version (-> the child fails
+        # to load the .so, e.g. "No module named 'CSXCAD.CSXCAD'").
+        if python_bin is None:
+            python_bin = sys.executable or 'python3'
         script = self.generate_script(sim_path)
         # Build the environment for the child process so it can import openEMS
         # even when we're using a bundled/vendor install or a custom prefix.
