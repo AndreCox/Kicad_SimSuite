@@ -14,7 +14,7 @@
   "baseline_tests": "86 passed",
   "photos_dir": "overnight-reports/figs",
   "openems": {
-    "status": "building",
+    "status": "building (restarted ~03:10 EST after CMake-4 policy fix; track via pgrep -f build_openems, bg_session stale)",
     "build_log": "/home/andre/.hermes/cache/scratch/simsuite-overnight/openems-build.log",
     "install_prefix": "/home/andre/.local/openems",
     "bg_session": "proc_c0a0af8bbcb7",
