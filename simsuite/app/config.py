@@ -22,30 +22,35 @@ _VENDOR_LIB_DIR = _VENDOR_PREFIX / "lib"
 _VENDOR_PYTHON: Optional[Path] = None  # resolved lazily
 
 
+def _bindings_for(prefix: Path, py_version: tuple[int, int]) -> Optional[Path]:
+    """Return ``prefix/lib/python<maj>.<min>/site-packages`` when present.
+
+    Cython bindings are ABI-tagged (cpython-3XX .so files): a directory
+    whose tag does not match the interpreter can never be imported, so
+    callers must gate on an EXACT version match — never fall back to an
+    arbitrary ``python*`` directory.
+    """
+    sp = (prefix / "lib" / f"python{py_version[0]}.{py_version[1]}"
+          / "site-packages")
+    return sp if sp.is_dir() else None
+
+
 def _resolve_vendor_python() -> Optional[Path]:
-    """Find site-packages inside the vendor bundle (first call only)."""
+    """Find the vendor bundle's site-packages for the CURRENT interpreter.
+
+    Exact ABI match only (see _bindings_for). An ABI-mismatched vendor
+    binding must never shadow a working install — prefix detection falls
+    through to the standard search paths instead.
+    """
     global _VENDOR_PYTHON
     if _VENDOR_PYTHON is not None:
-        return _VENDOR_PYTHON  # already resolved (possibly to False-sentinel)
+        return _VENDOR_PYTHON  # already resolved
 
-    lib = _VENDOR_LIB_DIR
-    if not lib.is_dir():
-        _VENDOR_PYTHON = None
-        return None
-
-    py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    sp = lib / py_tag / "site-packages"
-    if sp.is_dir():
+    sp = _bindings_for(_VENDOR_PREFIX, (sys.version_info.major,
+                                        sys.version_info.minor))
+    if sp is not None:
         _VENDOR_PYTHON = sp
-        return sp
-
-    # Fallback: any python* dir
-    for candidate in sorted(lib.glob("python*/site-packages")):
-        _VENDOR_PYTHON = candidate
-        return candidate
-
-    _VENDOR_PYTHON = None
-    return None
+    return _VENDOR_PYTHON
 
 
 # ---------------------------------------------------------------------------
@@ -114,29 +119,49 @@ def _vendor_bundle_is_populated() -> bool:
         return False
 
 
+def _standard_prefixes() -> list[str]:
+    """Standard openEMS install prefixes, in search order."""
+    return [
+        "/opt/openems",
+        "/usr/local/openems",
+        str(Path.home() / ".local" / "openems"),
+        "/tmp/openems-build",
+    ]
+
+
 def _detect_openems_prefix() -> Optional[str]:
     """Return the openEMS install prefix, or None.
 
-    Vendor bundle takes precedence — but only when it is actually
-    populated (see _vendor_bundle_is_populated).
+    The vendor bundle takes precedence only when it is populated AND its
+    Python bindings match the running interpreter's ABI — an
+    ABI-mismatched bundle (e.g. python3.11 bindings in a 3.12 venv) must
+    not shadow a working install.  Standard prefixes are scanned in
+    order; a candidate whose bindings match the current ABI is preferred
+    over one that merely has lib+bin.
     """
-    # Vendor bundle
+    cur = (sys.version_info.major, sys.version_info.minor)
+
+    # Vendor bundle (ABI-gated)
     if (_VENDOR_PREFIX.is_dir() and _VENDOR_LIB_DIR.is_dir()
-            and _vendor_bundle_is_populated()):
+            and _vendor_bundle_is_populated()
+            and _bindings_for(_VENDOR_PREFIX, cur) is not None):
         return str(_VENDOR_PREFIX)
 
     env_prefix = os.environ.get("OPENEMS_PREFIX")
     if env_prefix and Path(env_prefix).is_dir():
         return env_prefix
 
-    for prefix in ["/opt/openems", "/usr/local/openems",
-                   str(Path.home() / ".local" / "openems"),
-                   "/tmp/openems-build"]:
+    # Standard prefixes: prefer ABI-matching bindings, else first lib+bin.
+    fallback = None
+    for prefix in _standard_prefixes():
         p = Path(prefix)
-        if (p / "lib").is_dir() and (p / "bin").is_dir():
+        if not ((p / "lib").is_dir() and (p / "bin").is_dir()):
+            continue
+        if _bindings_for(p, cur) is not None:
             return prefix
-
-    return None
+        if fallback is None:
+            fallback = prefix
+    return fallback
 
 
 def _build_env_for_subprocess(prefix: str | Path,
@@ -164,14 +189,13 @@ def _build_env_for_subprocess(prefix: str | Path,
         if lib_dir not in cur.split(os.pathsep):
             env[ld_key] = f"{lib_dir}:{cur}" if cur else lib_dir
 
-    # Python bindings
-    py_tag = f"python{py_version[0]}.{py_version[1]}"
-    sp = prefix / "lib" / py_tag / "site-packages"
-    if not sp.is_dir():
-        candidates = sorted((prefix / "lib").glob("python*/site-packages"))
-        if candidates:
-            sp = candidates[0]
-    if sp.is_dir():
+    # Python bindings — ABI-tagged: only the site-packages directory
+    # matching the CHILD interpreter's version can ever be imported by
+    # it.  No "any python*" fallback: a mismatched directory would put
+    # unloadable cpython-3XX .so files on the child's path (and shadow
+    # the correct install).
+    sp = _bindings_for(prefix, py_version)
+    if sp is not None:
         sp_str = str(sp)
         pypath = env.get("PYTHONPATH", "")
         if sp_str not in pypath.split(os.pathsep):
@@ -199,13 +223,12 @@ def configure_openems_env(prefix: str | Path) -> bool:
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
 
-    # Python site-packages — pick the best match
-    sp = _resolve_vendor_python() or prefix / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
-    if not (sp and sp.is_dir()):
-        for candidate in sorted((prefix / "lib").glob("python*/site-packages")):
-            sp = candidate
-            break
-    if sp and sp.is_dir():
+    # Python site-packages — exact ABI match only. A pythonX.Y directory
+    # tagged for a different interpreter can never be imported here;
+    # falling back to one would shadow the working install.
+    sp = _bindings_for(prefix, (sys.version_info.major,
+                                sys.version_info.minor))
+    if sp is not None:
         sp_str = str(sp)
         if sp_str not in sys.path:
             sys.path.insert(0, sp_str)

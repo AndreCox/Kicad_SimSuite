@@ -43,6 +43,16 @@ def _bootstrap_vendor_openems() -> bool:
     if not _lib_dir.is_dir():
         return False
 
+    # Python bindings — ABI-tagged (cpython-3XX .so): only a directory
+    # whose pythonX.Y tag matches the RUNNING interpreter can ever be
+    # imported. An ABI-mismatched bundle must not shadow a working
+    # install, so bail out WITHOUT side effects instead of falling back
+    # to an arbitrary python* dir.
+    _py_tag = f"python{_sys.version_info.major}.{_sys.version_info.minor}"
+    _site_pkg = _lib_dir / _py_tag / "site-packages"
+    if not _site_pkg.is_dir():
+        return False
+
     # Shared-library search path (Linux: LD_LIBRARY_PATH, macOS: DYLD_LIBRARY_PATH)
     for _ld_key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
         _cur = _os.environ.get(_ld_key, "")
@@ -50,19 +60,9 @@ def _bootstrap_vendor_openems() -> bool:
         if _lib_str not in _cur:
             _os.environ[_ld_key] = f"{_lib_str}:{_cur}" if _cur else _lib_str
 
-    # Python bindings — look for lib/pythonX.Y/site-packages
-    _py_tag = f"python{_sys.version_info.major}.{_sys.version_info.minor}"
-    _site_pkg = _lib_dir / _py_tag / "site-packages"
-    if not _site_pkg.is_dir():
-        # Fallback: any python* dir under lib/
-        for _candidate in sorted(_lib_dir.glob("python*/site-packages")):
-            _site_pkg = _candidate
-            break
-
-    if _site_pkg is not None and _site_pkg.is_dir():
-        _sp = str(_site_pkg)
-        if _sp not in _sys.path:
-            _sys.path.insert(0, _sp)
+    _sp = str(_site_pkg)
+    if _sp not in _sys.path:
+        _sys.path.insert(0, _sp)
 
     # Also add the raw lib dir (some builds drop .so files there)
     _lib_str = str(_lib_dir)

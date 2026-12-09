@@ -1,8 +1,10 @@
 """Hermetic tests for openEMS prefix detection in simsuite/app/config.py.
 
-Guards the rule: a populated vendor bundle wins; an EMPTY vendor
-placeholder (the tracked README stub) must fall through to the env var
-and the standard search paths instead of shadowing a working install.
+Guards the rule: a populated vendor bundle wins ONLY when its Python
+bindings match the running interpreter's ABI; an EMPTY placeholder (the
+tracked README stub) or an ABI-mismatched bundle (e.g. python3.11
+bindings while running 3.12) must fall through to the env var and the
+standard search paths instead of shadowing a working install.
 """
 import importlib
 import os
@@ -66,10 +68,66 @@ def test_empty_vendor_falls_through_to_env(monkeypatch, isolated_vendor,
 
 def test_populated_vendor_wins_over_env(monkeypatch, isolated_vendor,
                                         tmp_path):
+    """Vendor wins when populated AND its bindings match the current ABI."""
     (isolated_vendor / 'lib' / 'libopenEMS.so').write_text('')
+    tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    (isolated_vendor / 'lib' / tag / 'site-packages').mkdir(parents=True)
     fake = _make_prefix(tmp_path / 'user-openems')
     monkeypatch.setenv('OPENEMS_PREFIX', str(fake))
     assert cfg_mod._detect_openems_prefix() == str(isolated_vendor)
+
+
+def test_abi_mismatched_vendor_does_not_shadow(monkeypatch, isolated_vendor,
+                                               tmp_path):
+    """REGRESSION (2026-12-09): a vendor bundle whose bindings are tagged
+    for a DIFFERENT python must not win — the child interpreter could
+    never import cpython-3XX .so files from it, and selecting its prefix
+    shadowed the working user install (FDTD runs died with
+    'No module named CSXCAD.CSXCAD')."""
+    (isolated_vendor / 'lib' / 'libopenEMS.so').write_text('')
+    other = f"python{sys.version_info.major}.{sys.version_info.minor + 1}"
+    (isolated_vendor / 'lib' / other / 'site-packages').mkdir(parents=True)
+    fake = _make_prefix(tmp_path / 'user-openems')
+    monkeypatch.setenv('OPENEMS_PREFIX', str(fake))
+    assert cfg_mod._detect_openems_prefix() == str(fake)
+
+
+def test_vendor_bindings_only_no_lib_still_wins_if_matching(monkeypatch,
+                                                            isolated_vendor,
+                                                            tmp_path):
+    """Bindings matching the current ABI are sufficient even if the vendor
+    lib dir holds no extra .so files (bindings-only bundle)."""
+    tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    (isolated_vendor / 'lib' / tag / 'site-packages').mkdir(parents=True)
+    fake = _make_prefix(tmp_path / 'user-openems')
+    monkeypatch.setenv('OPENEMS_PREFIX', str(fake))
+    assert cfg_mod._detect_openems_prefix() == str(isolated_vendor)
+
+
+def test_resolve_vendor_python_requires_exact_abi(monkeypatch, isolated_vendor):
+    """_resolve_vendor_python returns None (not 'any python* dir') when
+    the vendor bundle has no bindings for the running interpreter."""
+    monkeypatch.setattr(cfg_mod, '_VENDOR_PYTHON', None)
+    other = f"python{sys.version_info.major}.{sys.version_info.minor + 1}"
+    (isolated_vendor / 'lib' / other / 'site-packages').mkdir(parents=True)
+    assert cfg_mod._resolve_vendor_python() is None
+
+
+def test_build_env_mismatched_bindings_not_on_pythonpath(monkeypatch,
+                                                         tmp_path):
+    """REGRESSION: _build_env_for_subprocess must NOT put an ABI-mismatched
+    site-packages dir on the child's PYTHONPATH (old code fell back to
+    candidates[0], loading unloadable cpython-3XX .so files)."""
+    monkeypatch.delenv('PYTHONPATH', raising=False)
+    prefix = tmp_path / 'openems'
+    other = f"python{sys.version_info.major}.{sys.version_info.minor + 1}"
+    sp_bad = prefix / 'lib' / other / 'site-packages'
+    sp_bad.mkdir(parents=True)
+    env = cfg_mod._build_env_for_subprocess(prefix,
+                                            py_version=(sys.version_info.major,
+                                                         sys.version_info.minor))
+    entries = env.get('PYTHONPATH', '').split(os.pathsep)
+    assert str(sp_bad) not in entries
 
 
 def test_no_vendor_no_env_returns_none(monkeypatch, isolated_vendor):
