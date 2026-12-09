@@ -41,3 +41,45 @@ LD_LIBRARY_PATH=~/.local/openems/lib. FDTD path proven end-to-end in cycle 4
 
 `.venv/bin/pytest tests -q -p no:cacheprovider --benchmark-disable -m "not slow"`
 → **124 passed** (unchanged, green).
+
+---
+
+## Post-report addendum (morning session, ~09:00 EST Dec 9)
+
+User directive: continuous improvement + README with pictures/features.
+Branch `overnight/2026-12-09`, 5 commits ahead of origin/main, NOT pushed.
+
+### What landed this session
+- `eefb6b7` fix(openems): exact ABI-tag match for vendor bundle bindings
+  (system openEMS 3.12 bindings now detected on the running interpreter;
+  stale 3.11-only bundle no longer shadows them).
+- `19a90a2` feat(em): 3D field visualization from openEMS HDF5 dumps —
+  `em/field_visualizer_3d.py` (VTK offscreen isosurfaces + matplotlib cut
+  planes with field vectors + geometry context boxes) and
+  `scripts/render_em_fields_3d.py` CLI.
+- `198543f` fix(si): MSLPort transmission-line ports + PML line extensions.
+  Root cause of non-physical S-params found by A/B experiment: trace ended
+  in open air behind the feed (open-ended cavity, |S11|→0.985, max|S|=1.28
+  violating passivity). Endpoint ports now generate MSLPort and the trace
+  metal is extended from each port edge to the domain boundary so the PML
+  absorbs the continuation. Demo microstrip: |S11|=0.089, |S21|=1.000,
+  max|S|=1.00004, quasi-TEM Ez, clean field decay (81 vs 247 snapshots).
+  Single-run S-matrix unified for any port count (reciprocity-estimated
+  columns documented in Touchstone header); run_smatrix() unchanged.
+- `749863b` docs: README rewrite — hero + 9-figure validation gallery,
+  updated feature list, synced architecture tree, corrected test counts.
+- `8ba3c70` feat(scripts): `demo_microstrip_3d.py` — one-command
+  reproducible gallery (FDTD → dumps → fig5-9). Verified deterministic.
+
+### Verification status
+- Fast suite: 188 passed. Slow e2e (run + run_smatrix, real bindings):
+  2 passed in 9.4s. Total 190/190.
+- Gallery fig5-9 staged in validation_images/ (E/H isosurfaces, E/H cut
+  planes, S-params) — all vision-checked against physical expectations.
+
+### Known residual (non-blocking)
+- ~1% of trace-region dump nodes still show an Ez spike (max 1.13 vs
+  median 0.34 V/m) — much reduced vs the pre-fix anti-phase sheets;
+  candidate cause: Yee-cell staggering in the dump. Not yet root-caused.
+- H isosurface shows minor clipping where the surface intersects the
+  domain box (cosmetic).
