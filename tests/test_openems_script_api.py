@@ -18,7 +18,9 @@ when the bindings are installed:
    priority=)`` calls the script emits must execute.
 4. **End-to-end smoke** (``slow`` marker, deselected by the default test
    command): a coarse real FDTD run through ``OpenEMSProject.run()`` must
-   produce a Touchstone file.
+   produce a Touchstone file; a coarse real per-port-excitation sweep
+   through ``OpenEMSProject.run_smatrix()`` must assemble a full 2-port
+   S-matrix (passivity + reciprocity + Touchstone round-trip).
 
 Skip policy: all tests skip cleanly when openEMS bindings are not
 installed (graceful-degradation rule from OVERNIGHT_MISSION.md).
@@ -29,6 +31,7 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -307,6 +310,103 @@ class TestOpenEMSEndToEndSmokeReal(unittest.TestCase):
             with open(result.touchstone_path) as fh:
                 head = fh.read(400)
             self.assertIn('# GHz S MA R 50', head)
+
+
+@pytest.mark.slow
+class TestOpenEMSSMatrixEndToEndReal(unittest.TestCase):
+    """Full per-port-excitation S-matrix sweep (run_smatrix) vs real openEMS.
+
+    Cycle-10's run_smatrix() orchestrator was validated with hermetic
+    (fake-runner) tests and a scratch script only. This pins it end-to-end:
+    one coarse real FDTD run per port, column-shape validation, matrix
+    assembly and the combined N-port Touchstone. Same coarse geometry as
+    the legacy smoke above — add_trace_ports() turns the single trace into
+    a 2-port project, so the sweep is exactly 2 FDTD runs.
+    """
+
+    def setUp(self):
+        if _openems_bindings() is None:
+            self.skipTest('openEMS bindings not installed')
+
+    def _build_two_port_project(self):
+        cfg = OpenEMSConfig(
+            fdtd_resolution=1.0,
+            max_freq_ghz=1.0,
+            end_criteria=1e-2,
+            max_timesteps=1500,
+            boundary_pml_cells=4,
+            dump_fields=True,
+            dump_interval=5,
+        )
+        project = OpenEMSProject(cfg)
+        project.set_stackup(
+            StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]),
+        )
+        project.set_board_bounds(0, 0, 6, 4)
+        project.add_ground_plane(3, {3: 0.0})
+        net = TraceNet('MS', [
+            TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0), 0.3, 0.8),
+        ])
+        project.add_microstrip_trace(net, {3: 0.8})
+        project.add_trace_ports(net, excite_port_at_start=True)
+        return project
+
+    def test_run_smatrix_full_sweep_real_fdtd(self):
+        project = self._build_two_port_project()
+        # Fixture sanity: one microstrip -> start + end port = 2-port project.
+        self.assertEqual(len(project._ports), 2)
+        with tempfile.TemporaryDirectory(prefix='simsuite_smtx_e2e_') as sim_path:
+            result = project.run_smatrix(sim_path=sim_path, timeout=480)
+            self.assertTrue(result.success,
+                            f'run_smatrix failed:\n{result.stderr[-2000:]}')
+            self.assertEqual(result.runs_completed, 2)
+            self.assertEqual(result.n_ports, 2)
+            # Narrow the Optional result fields for the type checker —
+            # run_smatrix()'s success branch always populates them.
+            assert result.freq_hz is not None
+            assert result.s_matrix is not None
+            assert result.touchstone_path is not None
+            freq_hz = result.freq_hz
+            s_matrix = result.s_matrix
+            ts_path = result.touchstone_path
+            nfreq = len(freq_hz)
+            self.assertEqual(s_matrix.shape, (nfreq, 2, 2))
+            self.assertTrue(np.iscomplexobj(s_matrix))
+
+            mags = np.abs(s_matrix)
+            # Passivity: a passive structure cannot return more than it is
+            # given at any port (cycle-10 scratch e2e: max|S| ~ 0.26).
+            self.assertTrue(np.all(mags <= 1.0 + 1e-6),
+                            f'passivity violated: max|S|={mags.max():.6f}')
+            # The structure must actually do something (not an all-zero
+            # degenerate sweep that would trivially satisfy the checks).
+            self.assertGreater(mags[:, 0, 0].mean(), 1e-6,
+                               'S11 identically zero — sweep is degenerate')
+            # Reciprocity: S12 == S21 for any passive reciprocal structure
+            # (cycle-10 scratch e2e measured max|S12-S21| = 1.1e-9).
+            recip = np.abs(s_matrix[:, 0, 1] - s_matrix[:, 1, 0])
+            self.assertLess(recip.max(), 1e-6,
+                            f'reciprocity violated: max|S12-S21|={recip.max():.3e}')
+
+            # Combined Touchstone: right name/format, one line per frequency,
+            # and the MA magnitudes round-trip the assembled matrix.
+            self.assertTrue(os.path.isfile(ts_path))
+            self.assertTrue(ts_path.endswith('port.s2p'))
+            with open(ts_path) as fh:
+                lines = [ln for ln in fh.read().splitlines()
+                         if ln and not ln.startswith(('!', '#'))]
+            self.assertEqual(len(lines), nfreq)
+            ts_mag = np.empty((nfreq, 2, 2))
+            for k, ln in enumerate(lines):
+                tok = ln.split()
+                # freq + one MA pair per matrix entry (Touchstone order:
+                # S11 S21 S12 S22 — response index varies fastest)
+                self.assertEqual(len(tok), 1 + 2 * 2 * 2)
+                for j in range(2):
+                    for i in range(2):
+                        base = 1 + 2 * (j * 2 + i)
+                        ts_mag[k, i, j] = float(tok[base])
+            np.testing.assert_allclose(ts_mag, mags, atol=1e-9)
 
 
 class TestProbePythonVersion(unittest.TestCase):
