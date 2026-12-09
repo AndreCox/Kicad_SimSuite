@@ -159,11 +159,23 @@ def compute_b_field_from_current(
     FDTD. Useful for initial sensor placement design.
 
     Uses the infinite-wire approximation for each trace segment.
+
+    Raises:
+        ValueError: if ``trace_points`` has fewer than 2 points (a field
+            cannot be computed from an empty or single-point trace).
     """
+    if len(trace_points) < 2:
+        raise ValueError(
+            "compute_b_field_from_current requires at least 2 trace points "
+            f"(got {len(trace_points)}); an empty or single-point trace "
+            "carries no defined current path."
+        )
+
     cx, cy, cz = sensor_region.center
     mu0 = 4 * np.pi * 1e-7  # H/m
 
     bx_total, by_total, bz_total = 0.0, 0.0, 0.0
+    valid_segments = 0
 
     for i in range(len(trace_points) - 1):
         x1, y1 = trace_points[i]
@@ -173,6 +185,7 @@ def compute_b_field_from_current(
         seg_len = np.hypot(dx, dy)
         if seg_len < 1e-12:
             continue
+        valid_segments += 1
 
         # Midpoint of segment
         mx = (x1 + x2) / 2
@@ -229,6 +242,13 @@ def compute_b_field_from_current(
         # B is perpendicular to both wire and radial
         # For wire along x: Bx=0, By=-B*(rz/r), Bz=B*(ry/r)
         by_total += -b_mag * (rz / np.hypot(r_perp, rz)) if abs(rz) > 1e-9 else 0.0
+
+    if valid_segments == 0:
+        logger.warning(
+            "compute_b_field_from_current: all %d trace segments are "
+            "degenerate (zero length); the resulting B-field is zero.",
+            len(trace_points) - 1,
+        )
 
     b_center = np.sqrt(bx_total ** 2 + by_total ** 2 + bz_total ** 2)
     b_center_mt = b_center * 1e3  # T -> mT
