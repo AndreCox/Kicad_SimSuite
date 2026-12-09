@@ -2,7 +2,7 @@
     "$schema": "https://go.kicad.org/pcm/schemas/v1",
     "name": "KiCad SimSuite",
     "description": "PCB Simulation Suite for KiCad: DC IR Drop / Power Integrity, High-Frequency EM & Crosstalk, and Electromagnetic Field analysis",
-    "description_full": "KiCad SimSuite integrates open-source simulation engines into KiCad with a unified graphical interface.\n\nModules:\n- Power Integrity: DC IR drop analysis with 2.5D FDM solver, electro-thermal coupling, and heatmap visualization\n- Signal Integrity: S-parameter extraction, crosstalk analysis, eye diagrams via openEMS FDTD solver\n- EM Field Analyzer: 3D electromagnetic field visualization with ParaView export\n\nInstalling the package adds a \"KiCad SimSuite\" toolbar action to the PCB editor (KiCad 9/10). Board data is read over KiCad's IPC API — enable it under Preferences > Plugins.",
+    "description_full": "KiCad SimSuite integrates open-source simulation engines into KiCad with a unified graphical interface.\n\nModules:\n- Power Integrity: DC IR drop analysis with 2.5D FDM solver, electro-thermal coupling, and heatmap visualization\n- Signal Integrity: S-parameter extraction, crosstalk analysis, eye diagrams via openEMS FDTD solver\n- EM Field Analyzer: 3D electromagnetic field visualization with ParaView export\n\nInstalling the package adds a \"KiCad SimSuite\" entry to the PCB editor under Tools → External Plugins (KiCad 9/10). Board data is read over KiCad's IPC API — enable it under Preferences → Preferences… → Plugins (\"Enable KiCad API\"), then restart KiCad.",
     "identifier": "com.simsuite.kicad.plugin",
     "type": "plugin",
     "author": {
@@ -26,7 +26,7 @@
             "version": "0.4.0",
             "status": "testing",
             "kicad_version": "9.0",
-      "kicad_version_max": "10.99",
+            "kicad_version_max": "10.99",
             "platforms": ["linux"]
         }
     ]

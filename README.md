@@ -198,9 +198,11 @@ python -m simsuite
 
 As a KiCad plugin: install a release zip via **Tools → Plugin and Content
 Manager → Install from File…**. The package registers a "KiCad SimSuite"
-toolbar action in the PCB editor (KiCad 9/10); board data is read over
-KiCad's IPC API (Preferences → Plugins → Enable IPC API). Rebuild the zip
-with `python scripts/make_pcm_package.py --include-vendor --python <venv311>`.
+action in the PCB editor (Tools → External Plugins, plus an optional
+toolbar button; KiCad 9/10); board data is read over KiCad's IPC API —
+enable it under **Preferences → Preferences… → Plugins** ("Enable KiCad
+API"), then restart KiCad. Rebuild the zip with
+`python scripts/make_pcm_package.py --include-vendor --python <venv311>`.
 
 ## Solver
 

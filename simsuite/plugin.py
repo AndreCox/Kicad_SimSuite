@@ -108,8 +108,9 @@ class SimSuitePlugin:
         if not self.connect():
             wx.MessageBox(
                 "Could not connect to KiCad.\n"
-                "Make sure KiCad 9.0+ is running with the IPC API server enabled\n"
-                "(Preferences > Plugins > Enable IPC API).",
+                "Make sure KiCad 9.0+ is running with the IPC API enabled\n"
+                "(Preferences > Preferences... > Plugins > \"Enable KiCad API\"),\n"
+                "then restart KiCad.",
                 "KiCad SimSuite - Connection Error",
                 wx.OK | wx.ICON_ERROR,
             )
