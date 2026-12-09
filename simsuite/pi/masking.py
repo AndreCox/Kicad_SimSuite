@@ -89,3 +89,45 @@ def copper_mask(nx: int, ny: int, x0: float, y0: float,
             mask &= ~(inside & ~on_bnd)
 
     return mask.reshape(nx, ny)
+
+
+def copper_mask_overlap(nx: int, ny: int, x0: float, y0: float,
+                        dx: float, dy: float, polygon) -> np.ndarray:
+    """Rasterize copper onto an (nx, ny) node grid by control-volume overlap.
+
+    A node is copper when its control volume [x_i ± dx/2] × [y_j ± dy/2]
+    intersects the copper polygon (boundary contact counts).  Unlike
+    ``copper_mask`` (point containment at node positions), features
+    narrower than the cell pitch — e.g. 10 mil tracks on a 0.5 mm grid —
+    rasterize to continuous chains instead of dashed, disconnected
+    fragments, which matters for real boards where trace width << cell
+    size.  Opt-in via ``PIMesher(..., rasterize='overlap')``; the default
+    point-containment semantics are unchanged (and pinned by
+    tests/test_native_parity.py for the native path).
+
+    Requires shapely 2.x (vectorized ``box`` / ``STRtree``).
+    """
+    import shapely as _shp
+
+    xs = np.linspace(x0, x0 + (nx - 1) * dx, nx)
+    ys = np.linspace(y0, y0 + (ny - 1) * dy, ny)
+    X, Y = np.meshgrid(xs, ys, indexing='ij')
+    xf, yf = X.ravel(), Y.ravel()
+    boxes = _shp.box(xf - dx / 2, yf - dy / 2, xf + dx / 2, yf + dy / 2)
+    mask = np.zeros(len(boxes), dtype=bool)
+
+    if polygon.geom_type == 'Polygon':
+        polys = [polygon]
+    elif polygon.geom_type == 'MultiPolygon':
+        polys = list(polygon.geoms)
+    else:
+        return mask.reshape(nx, ny)
+
+    tree = _shp.STRtree(boxes)
+    for poly in polys:
+        if poly.is_empty:
+            continue
+        hits = np.asarray(tree.query(poly), dtype=int)  # intersects
+        mask[hits] = True
+
+    return mask.reshape(nx, ny)
