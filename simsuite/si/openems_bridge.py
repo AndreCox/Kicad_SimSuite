@@ -205,11 +205,10 @@ class OpenEMSProject:
         stackup = self._stackup
         if stackup and stackup.layers:
             for i, d in enumerate(stackup.layers):
-                _w(f'substrate_{i} = CSX.AddMaterial("substrate_{i}")')
-                _w(f'substrate_{i}.SetMaterialProperty(epsilon={d.er}, mue=1.0, kappa=0.0)')
+                _w(f'substrate_{i} = CSX.AddMaterial("substrate_{i}", '
+                   f'epsilon={d.er}, mue=1.0, kappa=0.0)')
         else:
-            _w('substrate = CSX.AddMaterial("substrate")')
-            _w('substrate.SetMaterialProperty(epsilon=4.3, mue=1.0, kappa=0.0)')
+            _w('substrate = CSX.AddMaterial("substrate", epsilon=4.3, mue=1.0, kappa=0.0)')
 
         _w('')
         _w('# ----- Substrate volume -----')
@@ -303,7 +302,7 @@ class OpenEMSProject:
             _w('')
 
         _w('# ----- Excitation & BC -----')
-        _w(f'FDTD.SetGaussExcite(0, {cfg.max_freq_ghz}e9)')
+        _w(f'FDTD.SetGaussExcite({cfg.max_freq_ghz / 2}e9, {cfg.max_freq_ghz / 2}e9)')
         pml = f"['PML_{cfg.boundary_pml_cells}'] * 6"
         _w(f'FDTD.SetBoundaryCond({pml})')
         _w('')
@@ -317,7 +316,7 @@ class OpenEMSProject:
         _w('if n_ports >= 2:')
         _w(f'    freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
         _w('    for p in port_objs:')
-        _w('        p.CalcPort(sim_path, freq)')
+        _w('        p.CalcPort(sim_path, freq, ref_impedance=50)')
         _w('')
         _w('    # Calculate S-parameters')
         _w('    n = n_ports')
@@ -348,7 +347,7 @@ class OpenEMSProject:
         _w('    print(f"Touchstone written: {ts_path}", flush=True)')
         _w('elif n_ports == 1:')
         _w(f'    freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
-        _w('    port_objs[0].CalcPort(sim_path, freq)')
+        _w('    port_objs[0].CalcPort(sim_path, freq, ref_impedance=50)')
         _w('    s11 = port_objs[0].uf_ref / port_objs[0].uf_inc')
         _w('    ts_path = os.path.join(sim_path, "port.s1p")')
         _w('    with open(ts_path, "w") as fh:')

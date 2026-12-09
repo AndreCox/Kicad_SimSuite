@@ -5,6 +5,9 @@ from pathlib import Path
 import struct
 import numpy as np
 
+# openEMS field dump types -> short names (shared by FieldData and the readers).
+_FIELD_TYPE_NAMES = {0: 'E', 1: 'H', 2: 'J', 3: 'RotH', 4: 'D', 5: 'B'}
+
 
 @dataclass
 class FieldData:
@@ -31,7 +34,9 @@ class FieldData:
         coords = [self.mesh_x, self.mesh_y, self.mesh_z]
         idx = np.argmin(np.abs(coords[ax] - position))
         actual_pos = coords[ax][idx]
-        field_slice = np.take(self.field_values, idx, axis=ax)
+        # field_values is laid out (component, x, y, z): the component occupies
+        # axis 0, so spatial axis `ax` (0=x,1=y,2=z) lives at field axis ax+1.
+        field_slice = np.take(self.field_values, idx, axis=ax + 1)
         dx = coords[slice_axes[0]]
         dy = coords[slice_axes[1]]
         return dx, dy, field_slice, actual_pos
@@ -39,6 +44,13 @@ class FieldData:
     @property
     def dims(self) -> tuple[int, int, int]:
         return self.field_values.shape[1:]
+
+    @property
+    def dump_type_name(self) -> str:
+        """Short field-type name (E/H/J/...).  plot_field_slice and the UI read
+        this off a FieldData instance, so it must live here, not only on the
+        reader."""
+        return _FIELD_TYPE_NAMES.get(self.dump_type, f'Unknown({self.dump_type})')
 
 
 class HDF5FieldReader:
@@ -62,8 +74,7 @@ class HDF5FieldReader:
 
     @property
     def dump_type_name(self) -> str:
-        names = {0: 'E', 1: 'H', 2: 'J', 3: 'RotH', 4: 'D', 5: 'B'}
-        return names.get(self.dump_type, f'Unknown({self.dump_type})')
+        return _FIELD_TYPE_NAMES.get(self.dump_type, f'Unknown({self.dump_type})')
 
     @property
     def component_names(self) -> tuple[str, ...]:
@@ -73,10 +84,15 @@ class HDF5FieldReader:
     @property
     def mesh_files(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         mesh = self._file['/Mesh']
-        scaling = mesh.attrs.get('mesh_scaling', 1.0)
-        x = mesh['x'][:] * scaling
-        y = mesh['y'][:] * scaling
-        z = mesh['z'][:] * scaling
+        # openEMS stores mesh line coordinates in METRES and writes
+        # `mesh_scaling` = the simulation length unit in metres (e.g. 1e-3 for a
+        # mm-based sim).  SimSuite works in mm, so convert metres -> drawing
+        # units (mm) by DIVIDING by the scaling.  (See openEMS/python/
+        # openEMS/utilities.py `_ReadMesh` / HDF5Dump docstring.)
+        scaling = float(mesh.attrs.get('mesh_scaling', 1.0)) or 1.0
+        x = mesh['x'][:] / scaling
+        y = mesh['y'][:] / scaling
+        z = mesh['z'][:] / scaling
         return x, y, z
 
     @property
