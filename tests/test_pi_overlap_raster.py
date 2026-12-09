@@ -76,6 +76,27 @@ class TestOverlapMask:
         assert not copper_mask_overlap(41, 21, 0.0, 0.0, 0.5, 0.5,
                                        empty).any()
 
+    def test_overlap_respects_holes_in_large_polygon(self):
+        """A big polygon with a hole must not rasterize to a solid bbox.
+
+        Regression (PDB Vout pour): a predicate-less STRtree.query
+        filters by bounding box only, so every control volume inside the
+        polygon's bbox was marked copper and a full-board pour with
+        clearance holes rasterized to a solid rectangle (fill 1.0).
+        Exact 'intersects' refinement honours the hole.
+        """
+        outer = box(0.0, 0.0, 10.0, 10.0)
+        hole = box(3.0, 3.0, 7.0, 7.0)
+        poly = Polygon(outer.exterior, [hole.exterior])
+        dx = dy = 0.25
+        mask = copper_mask_overlap(41, 41, 0.0, 0.0, dx, dy, poly)
+        # Node (5, 5) is dead center of the hole -> must stay non-copper.
+        assert not mask[20, 20]
+        # A node in the solid ring (1, 1) must be copper.
+        assert mask[4, 4]
+        # Fill stays well below a solid bbox (pre-fix it was 1.0).
+        assert mask.mean() < 0.95
+
     def test_mesher_overlap_mode_connects_thin_trace(self):
         """End-to-end: thin trace meshes to ONE component in overlap mode."""
         trace = box(2.0, 5.15, 18.0, 5.35)
