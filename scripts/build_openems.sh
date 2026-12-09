@@ -78,7 +78,7 @@ cmake .. \
     -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
     -DENABLE_PYTHON=ON \
     -DPYTHON_EXECUTABLE="$(command -v python3)" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-    -DCSXCAD_DIR="${INSTALL_PREFIX}/lib/cmake/csxcad"
+    -DCSXCAD_ROOT_DIR="${INSTALL_PREFIX}"
 make -j"$(nproc)" && make install
 popd
 
