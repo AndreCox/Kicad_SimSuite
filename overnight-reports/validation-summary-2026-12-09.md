@@ -78,8 +78,15 @@ Branch `overnight/2026-12-09`, 5 commits ahead of origin/main, NOT pushed.
   planes, S-params) — all vision-checked against physical expectations.
 
 ### Known residual (non-blocking)
-- ~1% of trace-region dump nodes still show an Ez spike (max 1.13 vs
-  median 0.34 V/m) — much reduced vs the pre-fix anti-phase sheets;
-  candidate cause: Yee-cell staggering in the dump. Not yet root-caused.
-- H isosurface shows minor clipping where the surface intersects the
-  domain box (cosmetic).
+- RESOLVED (diagnosed): the residual Ez spike population is a grid-aligned
+  artifact at the zero-thickness trace edges. All 178 top nodes (0.18% of
+  the grid) sit on one mesh plane (z = 0.64, one line below the trace) at
+  the trace side edges (y = 1.6 / 2.4), uniform along the line — not cavity
+  ringing, not port-edge enhancement. Harmless for S-params and renders.
+  Caution: div-E computed naively on the raw dump grid is not a health
+  metric (Yee-staggered components on a common grid; ratios blow up inside
+  PEC where |E| ≈ 0).
+- RESOLVED: isosurface boundary clipping. `render_isosurfaces` gained
+  `boundary_mask_cells` (PML residual masking); demo renders use 2 cells
+  with the 8-cell PML — corner lobes now close as rounded caps
+  (vision-confirmed). Gallery fig5/fig6 regenerated.
