@@ -1,0 +1,37 @@
+{
+  "mission": "improve-kicad-simsuite-overnight",
+  "created": "2026-12-09T03:00:00-05:00",
+  "window": {
+    "date": "2026-12-09",
+    "tz": "America/Toronto",
+    "first_cycle": "03:20",
+    "report_at": "07:00",
+    "end": "07:45"
+  },
+  "repo": "/home/andre/dev/source/KiCad_SimSuite",
+  "branch": "overnight/2026-12-09",
+  "test_command": ".venv/bin/pytest tests -q -p no:cacheprovider --benchmark-disable -m \"not slow\"",
+  "baseline_tests": "86 passed",
+  "photos_dir": "overnight-reports/figs",
+  "openems": {
+    "status": "building",
+    "build_log": "/home/andre/.hermes/cache/scratch/simsuite-overnight/openems-build.log",
+    "install_prefix": "/home/andre/.local/openems",
+    "bg_session": "proc_c0a0af8bbcb7",
+    "known_risks": ["fparser-devel missing (no sudo)", "VTK 9.5 vs openEMS 0.0.36", "GCC 15 strictness"]
+  },
+  "tasks": [
+    {"id": "T0", "title": "Setup + baseline (branch, checkpoint, tests, mission files, figures, build launch)", "status": "done", "notes": "Hermes setup ~03:00 EST; checkpoint 9db6cac"},
+    {"id": "T1", "title": "Build openEMS + CSXCAD into ~/.local/openems", "status": "in_progress", "notes": "Background build started ~03:00 EST. Monitor log; verify import; if blocked by system deps record exact sudo dnf command and pivot to T4"},
+    {"id": "T2", "title": "Finish bootstrapper WIP (deps.py, openems_setup.py, worker_dialog.py, plugin.py, si_panel.py) + write missing tests/test_deps.py + make test_bootstrapper.py pass", "status": "pending", "notes": "WIP committed as checkpoint 9db6cac; deps.py references tests/test_deps.py which does not exist yet"},
+    {"id": "T3", "title": "FDTD smoke run via si/openems_bridge.py (microstrip + ports) -> render EM field figure", "status": "blocked_on_T1", "notes": ""},
+    {"id": "T4", "title": "Analytical EM figures via app/field_calculator.py Biot-Savart (B magnitude, flux, skin depth, Hall voltage)", "status": "pending", "notes": "Guaranteed EM photos even if T1/T3 blocked — prioritize if build fails"},
+    {"id": "T5", "title": "Validation refresh (render_validation_images.py, verify_solver.py, validate_simulations.py)", "status": "pending", "notes": ""},
+    {"id": "T6", "title": "Improvement sweep (candidate: remove/mark dead broken stub build_conductance_matrix_multi in fast_solver.cpp)", "status": "pending", "notes": "Each improvement behind tests"},
+    {"id": "T7", "title": "Morning report >= 07:00 Toronto: summary + git log + <=6 photos; then self-delete cron job 'simsuite-overnight-worker'", "status": "pending", "notes": ""}
+  ],
+  "cycle_log": [
+    {"cycle": 0, "ts": "2026-12-09T03:00 EST", "actor": "Hermes (setup)", "did": "branch overnight/2026-12-09 + checkpoint commit of pre-existing WIP; baseline pytest 86/86; mission + state files; openEMS background build launched; baseline validation figures rendered", "tests": "86 passed", "commit": "9db6cac", "photos": [], "blockers": []}
+  ],
+  "morning_report_sent": false
+}
