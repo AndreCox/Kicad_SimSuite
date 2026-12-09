@@ -196,8 +196,11 @@ Standalone mode requires a running KiCad instance with the IPC API enabled:
 python -m simsuite
 ```
 
-As a KiCad plugin: install via PCM. Package with
-`python scripts/make_pcm_package.py`.
+As a KiCad plugin: install a release zip via **Tools → Plugin and Content
+Manager → Install from File…**. The package registers a "KiCad SimSuite"
+toolbar action in the PCB editor (KiCad 9/10); board data is read over
+KiCad's IPC API (Preferences → Plugins → Enable IPC API). Rebuild the zip
+with `python scripts/make_pcm_package.py --include-vendor --python <venv311>`.
 
 ## Solver
 

@@ -6,9 +6,11 @@ metadata.json, with plugins/ and resources/ alongside it.  There must be NO
 wrapping top-level folder — PCM reads metadata.json from the archive root:
   metadata.json
   plugins/
+    __init__.py          <- PCM entry shim (scripts/pcm_entrypoint.py)
     simsuite/
       __init__.py
       plugin.py
+      kicad_plugin.py
       ...
   resources/
     icon.png
@@ -243,6 +245,22 @@ def main() -> None:
             ignore=ignore_filter,
         )
 
+        # ── 3b. PCM entry shim (plugins/__init__.py) ───────────────────────
+        # KiCad imports the PCM-managed folder (3rdparty/plugins/<id>/) as a
+        # Python package.  The shim (generated from scripts/pcm_entrypoint.py)
+        # puts that folder on sys.path so the bundled simsuite package
+        # resolves under its absolute import name, and registers the native
+        # ActionPlugin at import time so the PCB editor gets its toolbar
+        # entry.  Without it, KiCad imports an empty namespace package and
+        # the plugin never shows up.
+        entry_src = SCRIPT_DIR / "pcm_entrypoint.py"
+        if not entry_src.is_file():
+            raise RuntimeError(f"missing PCM entry shim template: {entry_src}")
+        (plugins_dir / "__init__.py").write_text(
+            entry_src.read_text().replace("@VERSION@", version)
+        )
+        print("[packager] Wrote PCM entry shim -> plugins/__init__.py")
+
         # ── 4. C++ native extensions ────────────────────────────────────────
         dest_native = plugin_pkg / "pi" / "native"
         dest_native.mkdir(parents=True, exist_ok=True)
@@ -290,9 +308,10 @@ def main() -> None:
         print("""
 [packager] Installation:
   KiCad → Tools → Plugin and Content Manager → Install from File...
-  Or unzip into your KiCad plugin directory:
-    ~/.local/share/kicad/9.0/footprints/  (for plugins)
-    or whichever KiCad PCM plugin path your system uses.
+  PCM extracts plugins/ into:
+    ~/.local/share/kicad/<ver>/3rdparty/plugins/<identifier>/
+  The entry shim registers the "KiCad SimSuite" toolbar action on import
+  (KiCad 9/10).  Board data is read over the KiCad IPC API.
 """)
 
     finally:
