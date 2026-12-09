@@ -4,8 +4,13 @@
  * Implements:
  *   1. Grid point-in-polygon testing (multi-threaded via OpenMP)
  *   2. Sparse conductance matrix assembly for single-layer (multi-threaded)
- *   3. Sparse conductance matrix assembly for multi-layer (multi-threaded)
- *   4. Dense direct solve via Eigen SparseLU (fallback for small systems)
+ *   3. Dense direct solve via Eigen SparseLU (fallback for small systems)
+ *
+ * NOTE: multi-layer conductance assembly is intentionally NOT here. It is
+ * handled by mesher._build_multi_layer_matrix_impl() in Python, which
+ * couples actual via positions. A former C++ multi-layer stub connected
+ * the first active cell of adjacent layers instead of via positions and
+ * was removed as dead code — do not re-add it without proper via coupling.
  *
  * Build:  cmake -B build && cmake --build build
  * Usage:  from simsuite.pi.native import _fast_solver
@@ -57,6 +62,44 @@ static bool point_in_ring(double px, double py,
     return inside;
 }
 
+// Boundary-membership tolerance for the closed-exterior rule (mm).
+// Mirrors masking.py::_BOUNDARY_TOL_MM — the C++ rasterizer must not
+// drift from the Python reference (simsuite/pi/masking.py).
+static constexpr double BOUNDARY_TOL_MM = 1e-9;
+
+/// Squared distance from (px,py) to the segment a->b.
+static double dist_seg_sq(double px, double py,
+                          double ax, double ay, double bx, double by) {
+    double dx = bx - ax, dy = by - ay;
+    double len2 = dx * dx + dy * dy;
+    double t = 0.0;
+    if (len2 > 0.0) {
+        t = ((px - ax) * dx + (py - ay) * dy) / len2;
+        if (t < 0.0) t = 0.0;
+        else if (t > 1.0) t = 1.0;
+    }
+    double cx = ax + t * dx - px;
+    double cy = ay + t * dy - py;
+    return cx * cx + cy * cy;
+}
+
+/// True if (px,py) lies on any segment of the ring (within BOUNDARY_TOL_MM).
+/// Ray-casting containment is boundary-arbitrary; this exact distance test
+/// is what gives the CLOSED-exterior semantics of masking.py.
+static bool on_ring(double px, double py,
+                    const vector<pair<double, double>>& ring) {
+    size_t n = ring.size();
+    if (n < 2) return false;
+    double tol2 = BOUNDARY_TOL_MM * BOUNDARY_TOL_MM;
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        if (dist_seg_sq(px, py, ring[j].first, ring[j].second,
+                        ring[i].first, ring[i].second) < tol2) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 //  External ring data for multiple polygons (MultiPolygon support)
 // ---------------------------------------------------------------------------
@@ -76,17 +119,32 @@ struct MPData {
     }
 };
 
+/// Faithful mirror of simsuite/pi/masking.py::copper_mask semantics:
+/// copper = CLOSED exterior minus OPEN interiors.
+///   pass 1 (additive over polygons): strictly inside an exterior ring,
+///     OR within BOUNDARY_TOL of ANY boundary ring (exterior or hole —
+///     points on a hole edge stay copper), marks the point.
+///   pass 2 (subtractive over all holes): strictly inside a hole ring
+///     AND not on its boundary -> not copper.
+/// Keep in sync with masking.py — the two rasterizers must not drift.
 static bool point_in_multipolygon(double px, double py, const MPData& mp) {
+    bool added = false;
     for (size_t i = 0; i < mp.exteriors.size(); ++i) {
-        if (!point_in_ring(px, py, mp.exteriors[i]))
-            continue;
-        bool in_hole = false;
+        if (point_in_ring(px, py, mp.exteriors[i])) { added = true; continue; }
+        if (on_ring(px, py, mp.exteriors[i])) { added = true; continue; }
         for (const auto& hole : mp.all_holes[i]) {
-            if (point_in_ring(px, py, hole)) { in_hole = true; break; }
+            if (on_ring(px, py, hole)) { added = true; break; }
         }
-        if (!in_hole) return true;
     }
-    return false;
+    if (!added) return false;
+    for (size_t i = 0; i < mp.all_holes.size(); ++i) {
+        for (const auto& hole : mp.all_holes[i]) {
+            if (point_in_ring(px, py, hole) && !on_ring(px, py, hole)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -197,6 +255,28 @@ CLResult build_conductance_matrix_single(
 
     if (n_active == 0) return result;
 
+    // --- Neumann-boundary link weights (truncated control volumes) ---
+    // Links PARALLEL to a copper boundary carry half conductance: the
+    // boundary node's control volume is truncated, so its boundary-parallel
+    // face spans only dy/2 (horizontal edge) or dx/2 (vertical edge).
+    // Without this, node counting over-represents the copper width by one
+    // cell (effective W + dx) and biases total current high by (1 + dx/W)
+    // -- first order, +125% for a 0.2 mm trace at 0.25 mm cells.
+    // MUST mirror _build_conductance_single_python in __init__.py (and
+    // mesher._build_conductance_python / solver.py exact-power weights)
+    // or the native and Python paths diverge.
+    vector<char> vm(nx * ny, 0), hm(nx * ny, 0);
+    for (int i = 0; i < nx; ++i) {
+        for (int j = 0; j < ny; ++j) {
+            bool above = (j == 0) || !g(i, j - 1);
+            bool below = (j == ny - 1) || !g(i, j + 1);
+            vm[i * ny + j] = above || below;
+            bool left = (i == 0) || !g(i - 1, j);
+            bool right = (i == nx - 1) || !g(i + 1, j);
+            hm[i * ny + j] = left || right;
+        }
+    }
+
     // Parallel assembly: each thread builds its own triplet list,
     // then we merge. We partition by row (i-index).
     int nthreads = 1;
@@ -264,8 +344,15 @@ CLResult build_conductance_matrix_single(
                     double g_edge;
                     if (neighbors[n].is_x) {
                         g_edge = sigma_edge * thickness_m * (dy_m / dx_m);
+                        // Truncated-CV halving for links parallel to a
+                        // Neumann copper boundary (either endpoint suffices;
+                        // both directed passes hit the same condition ->
+                        // identical weight -> symmetric G). Mirror of
+                        // _build_conductance_single_python.
+                        if (vm[idx] || vm[nidx]) g_edge *= 0.5;
                     } else {
                         g_edge = sigma_edge * thickness_m * (dx_m / dy_m);
+                        if (hm[idx] || hm[nidx]) g_edge *= 0.5;
                     }
 
                     g_self += g_edge;
@@ -301,116 +388,16 @@ CLResult build_conductance_matrix_single(
 }
 
 // ---------------------------------------------------------------------------
-//  3. Multi-layer conductance matrix assembly
+//  3. Multi-layer assembly — lives in Python (dead C++ stub removed)
 // ---------------------------------------------------------------------------
-
-struct MLResult {
-    vector<int> row_indices;
-    vector<int> col_indices;
-    vector<double> values;
-    int n_active;
-    // global_node_map: (layer_id, cell_idx) -> global node index
-    // We flatten this into two parallel arrays for Python
-    vector<int> layer_ids;
-    vector<int> cell_indices;
-    vector<int> global_indices;
-};
-
-/**
- * For each layer, calls the single-layer builder, then assembles the
- * block-diagonal plus via coupling.
- */
-MLResult build_conductance_matrix_multi(
-    const vector<py::array_t<bool>>& grids,
-    double dx_m, double dy_m,
-    const vector<double>& thicknesses,
-    double sigma,
-    const vector<py::array_t<double>>& temp_grids)
-{
-    int n_layers = grids.size();
-    vector<CLResult> single_results(n_layers);
-    vector<int> layer_offsets(n_layers + 1, 0);
-
-    // Build each layer's single-layer matrix in parallel
-    #pragma omp parallel for schedule(dynamic)
-    for (int l = 0; l < n_layers; ++l) {
-        py::object temp_obj;
-        if (l < (int)temp_grids.size() && temp_grids[l].size() > 0)
-            temp_obj = temp_grids[l];
-        else
-            temp_obj = py::none();
-        single_results[l] = build_conductance_matrix_single(
-            grids[l], dx_m, dy_m, thicknesses[l], sigma, temp_obj);
-    }
-
-    // Compute offsets
-    for (int l = 0; l < n_layers; ++l) {
-        layer_offsets[l + 1] = layer_offsets[l] + single_results[l].n_active;
-    }
-
-    int total_active = layer_offsets[n_layers];
-
-    MLResult result;
-    result.n_active = total_active;
-
-    // Global node map
-    result.layer_ids.reserve(total_active);
-    result.cell_indices.reserve(total_active);
-    result.global_indices.reserve(total_active);
-    // We'll build a hash map for fast lookup
-    // But for now, we'll also have a flat version
-
-    // Assemble: offset each layer's triplets and merge
-    size_t total_nnz = 0;
-    for (int l = 0; l < n_layers; ++l) {
-        total_nnz += single_results[l].row_indices.size();
-    }
-
-    result.row_indices.reserve(total_nnz);
-    result.col_indices.reserve(total_nnz);
-    result.values.reserve(total_nnz);
-
-    for (int l = 0; l < n_layers; ++l) {
-        int offset = layer_offsets[l];
-        const auto& sr = single_results[l];
-        for (size_t k = 0; k < sr.row_indices.size(); ++k) {
-            result.row_indices.push_back(sr.row_indices[k] + offset);
-            result.col_indices.push_back(sr.col_indices[k] + offset);
-            result.values.push_back(sr.values[k]);
-        }
-
-        // Build global node map entries
-        int nx = grids[l].shape(0);
-        int ny = grids[l].shape(1);
-        for (int idx = 0; idx < nx * ny; ++idx) {
-            int node = sr.cell_to_active[idx];
-            if (node >= 0) {
-                result.layer_ids.push_back(l);
-                result.cell_indices.push_back(idx);
-                result.global_indices.push_back(node + offset);
-            }
-        }
-    }
-
-    // Add via coupling (sequential — vias are relatively few)
-    double r_via = 0.001;  // VIA_RESISTANCE_OHMS
-    for (int l = 0; l < n_layers - 1; ++l) {
-        int ga_base = layer_offsets[l];
-        int gb_base = layer_offsets[l + 1];
-        // Simple via: connect the first active cell of each adjacent layer
-        // (In the full implementation, via positions would be passed in)
-        if (single_results[l].n_active > 0 && single_results[l + 1].n_active > 0) {
-            double g_via = 1.0 / r_via;
-            int ga = ga_base;
-            int gb = gb_base;
-            result.row_indices.insert(result.row_indices.end(), {ga, gb, ga, gb});
-            result.col_indices.insert(result.col_indices.end(), {ga, gb, gb, ga});
-            result.values.insert(result.values.end(), {g_via, g_via, -g_via, -g_via});
-        }
-    }
-
-    return result;
-}
+// A C++ multi-layer builder previously lived here. Its via coupling was a
+// broken stub: it connected the first active cell of each adjacent layer
+// pair instead of actual via positions, silently producing wrong results
+// for any multi-layer board routed through it. It was also never exposed
+// through PYBIND11_MODULE and had no callers. Multi-layer assembly is
+// handled by mesher._build_multi_layer_matrix_impl() in Python, which
+// couples real via positions (see em-simulation-pipeline skill). Do not
+// re-add a C++ multi-layer path without via-position coupling.
 
 // ---------------------------------------------------------------------------
 //  4. Direct dense solve (small systems < ~5000 nodes)

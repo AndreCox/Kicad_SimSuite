@@ -18,9 +18,13 @@ Semantics: copper = CLOSED exterior minus OPEN interiors.
     on a hole edge is copper, consistent with the closed-exterior rule.
 
 NOTE: the compiled C++ extension (``simsuite.pi.native._fast_solver``) has
-its own rasterizer for the _HAS_NATIVE path. If it is ever rebuilt, its
-boundary semantics must be checked against this module — ray-casting
-point-in-polygon tests are boundary-arbitrary by nature.
+its own rasterizer for the _HAS_NATIVE path. As of 2026-12-09 it mirrors
+this module's closed-exterior rule exactly (ray-casting containment OR an
+exact point-segment distance test at _BOUNDARY_TOL_MM, holes subtracted as
+OPEN interiors only). tests/test_native_parity.py pins the two paths
+together node-for-node — if you change boundary semantics here, re-run it.
+Ray-casting point-in-polygon tests are boundary-arbitrary by nature; never
+rely on the containment test alone for boundary membership.
 """
 from __future__ import annotations
 
@@ -66,10 +70,22 @@ def copper_mask(nx: int, ny: int, x0: float, y0: float,
     # Holes: subtract strict interiors only (boundary nodes stay copper).
     # A single compound Path does NOT correctly subtract holes (matplotlib
     # fill-rule bug), so holes get their own contains_points calls.
+    # NOTE: contains_points is NOT strict on boundaries for every edge
+    # orientation — observed 2026-12-09: a clockwise hole ring's vertical
+    # edge was classified INSIDE, dropping hole-boundary nodes that the
+    # closed-exterior rule says must stay copper. Enforce the documented
+    # rule explicitly: subtract only nodes strictly inside the hole, never
+    # nodes within _BOUNDARY_TOL of its rings. The C++ rasterizer mirrors
+    # this exact rule (tests/test_native_parity.py pins both together).
     for poly in polys:
         if poly.is_empty:
             continue
         for ring in poly.interiors:
-            mask &= ~MplPath(np.array(ring.coords)).contains_points(pts)
+            ring_pts = np.array(ring.coords)
+            inside = MplPath(ring_pts).contains_points(pts)
+            on_bnd = np.asarray(
+                _shp.distance(_shp.LineString(ring_pts), pts_xy)
+            ) < _BOUNDARY_TOL_MM
+            mask &= ~(inside & ~on_bnd)
 
     return mask.reshape(nx, ny)
