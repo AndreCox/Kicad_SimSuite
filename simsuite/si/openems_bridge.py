@@ -70,7 +70,14 @@ class OpenEMSProject:
 
     def set_stackup(self, stackup: StackupBuild, substrate_top_z_mm: float = 0.0):
         self._stackup = stackup
-        self._substrate_top_z = substrate_top_z_mm
+        z_top = substrate_top_z_mm
+        if z_top <= 0 and stackup is not None and stackup.layers:
+            # Derive from the stackup when not given explicitly: a 0 top
+            # collapses the vertical mesh to a single z line and the
+            # generated script then fails in CartOperator::SetupCSXGrid
+            # ("at least 3 disc-lines in every direction").
+            z_top = stackup.total_height_mm
+        self._substrate_top_z = z_top
 
     def set_board_bounds(self, x0: float, y0: float, x1: float, y1: float):
         self._board_bounds = (x0, y0, x1, y1)
@@ -197,7 +204,15 @@ class OpenEMSProject:
 
         _w('for x in x_ext: mesh.AddLine("x", x)')
         _w('for y in y_ext: mesh.AddLine("y", y)')
-        _w(f'for z in np.linspace(0, {self._substrate_top_z:.3f}, max(5, int({self._substrate_top_z:.3f} / {cfg.fdtd_resolution}) + 2)):')
+        # Vertical mesh must span every metal plane (ports run from z=0 up
+        # to the trace z) and never collapse to fewer than 3 lines.
+        z_mesh_top = self._substrate_top_z
+        sig_zs = [t.z_mm for t in self._traces if not t.is_reference]
+        if sig_zs:
+            z_mesh_top = max(z_mesh_top, max(sig_zs))
+        if z_mesh_top <= 0:
+            z_mesh_top = 0.8  # matches the no-stackup substrate default
+        _w(f'for z in np.linspace(0, {z_mesh_top:.3f}, max(5, int({z_mesh_top:.3f} / {cfg.fdtd_resolution}) + 2)):')
         _w('    mesh.AddLine("z", z)')
         _w('')
 
@@ -292,13 +307,13 @@ class OpenEMSProject:
             _w(f'dump_e.SetDumpMode(0)')
             _w(f'dump_e.SetFileType({ft})')
             _w(f'dump_e.AddBox(start=({x_min - pad:.2f}, {y_min - pad:.2f}, 0), '
-               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {self._substrate_top_z:.4f}), priority=0)')
+               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_mesh_top:.4f}), priority=0)')
             _w('dump_h = CSX.AddDump("Hfield")')
             _w(f'dump_h.SetDumpType(1)')
             _w(f'dump_h.SetDumpMode(0)')
             _w(f'dump_h.SetFileType({ft})')
             _w(f'dump_h.AddBox(start=({x_min - pad:.2f}, {y_min - pad:.2f}, 0), '
-               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {self._substrate_top_z:.4f}), priority=0)')
+               f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_mesh_top:.4f}), priority=0)')
             _w('')
 
         _w('# ----- Excitation & BC -----')

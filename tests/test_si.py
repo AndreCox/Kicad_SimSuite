@@ -219,6 +219,39 @@ class TestOpenEMSProject(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertIn('not found', result.stderr)
 
+    def test_substrate_top_derived_from_stackup(self):
+        """set_stackup() without an explicit substrate_top_z_mm must derive
+        it from the stackup height, so the vertical mesh never collapses
+        to a single z line (CartOperator::SetupCSXGrid '3 disc-lines')."""
+        proj = OpenEMSProject(OpenEMSConfig())
+        proj.set_stackup(StackupBuild(
+            layers=[DielectricLayer(thickness_mm=0.8, er=4.3),
+                    DielectricLayer(thickness_mm=0.2, er=4.3)],
+        ))
+        self.assertAlmostEqual(proj._substrate_top_z, 1.0)
+
+    def test_explicit_substrate_top_wins(self):
+        proj = OpenEMSProject(OpenEMSConfig())
+        proj.set_stackup(StackupBuild(
+            layers=[DielectricLayer(thickness_mm=0.8, er=4.3)],
+        ), substrate_top_z_mm=2.5)
+        self.assertAlmostEqual(proj._substrate_top_z, 2.5)
+
+    def test_z_mesh_spans_all_metal_planes(self):
+        """The generated z linspace must reach the highest metal plane
+        (signal trace), not just the substrate top."""
+        proj = OpenEMSProject(OpenEMSConfig())
+        proj.set_stackup(StackupBuild(
+            layers=[DielectricLayer(thickness_mm=0.8, er=4.3)],
+        ))
+        net = TraceNet('CLK', [
+            TraceSegment('CLK', 3, (2, 2), (8, 2), 0.3, 1.6),  # trace above substrate
+        ])
+        proj.add_microstrip_trace(net, {3: 1.6})
+        script = proj.generate_script()
+        # z linspace upper bound must be >= the trace z (1.6), not 0.8
+        self.assertRegex(script, r'np\.linspace\(0,\s*1\.6\d*,')
+
 
 class TestSParamAnalyzer(unittest.TestCase):
     def test_no_file(self):
