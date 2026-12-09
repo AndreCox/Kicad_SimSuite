@@ -8,7 +8,9 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Find Python — use the venv's Python
 # Allow override via -DPYTHON_EXECUTABLE
 if(NOT DEFINED PYTHON_EXECUTABLE)
-    set(PYTHON_EXECUTABLE "/home/andre/dev/source/KiCad_SimSuite/.venv/bin/python3")
+    # Default to the project's own virtualenv (repo-relative, portable).
+    # Override with -DPYTHON_EXECUTABLE=<python> to build for a different ABI.
+    set(PYTHON_EXECUTABLE "${CMAKE_CURRENT_SOURCE_DIR}/../../../.venv/bin/python3")
 endif()
 # Pin find_package(Python) to the same interpreter: otherwise it resolves a
 # system python instead of the venv, and pybind11_add_module tags the .so
