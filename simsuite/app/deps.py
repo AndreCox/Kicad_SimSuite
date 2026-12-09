@@ -275,3 +275,13 @@ def ensure_deps(progress=None) -> tuple[bool, str]:
     if not missing_required:
         return True, "All required dependencies are available."
     return install_missing(missing_required, progress=progress)
+
+
+def bootstrap_dependencies(progress=None) -> tuple[bool, str]:
+    """Public entry point for first-run dependency bootstrap.
+
+    Thin wrapper around :func:`ensure_deps` — the name used by the
+    interactive UI flow and the ``test_bootstrapper.py`` smoke script.
+    Returns ``(ok, message)``.
+    """
+    return ensure_deps(progress=progress)
