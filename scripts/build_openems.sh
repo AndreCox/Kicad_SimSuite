@@ -31,6 +31,10 @@ BUILD_DIR="/tmp/openems-build-src"
 # fparser (CSXCAD dependency, no Fedora package + no sudo) is source-built
 # into the same prefix — make cmake's find_library/find_path search it.
 export CMAKE_PREFIX_PATH="${INSTALL_PREFIX}:${CMAKE_PREFIX_PATH:-}"
+# openEMS master's cmake only find_library()s fparser and never adds its
+# include dir to compile commands (upstream TODO). CPATH puts prefix/include
+# on the compiler search path so #include "fparser.hh" resolves.
+export CPATH="${INSTALL_PREFIX}/include${CPATH:+:$CPATH}"
 
 echo "=== Building openEMS v${OPENEMS_VERSION} + CSXCAD v${CSXCAD_VERSION} ==="
 echo "Install prefix: ${INSTALL_PREFIX}"
@@ -84,7 +88,8 @@ cmake .. \
     -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
     -DENABLE_PYTHON=ON \
     -DPYTHON_EXECUTABLE="$(command -v python3)" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-    -DCSXCAD_ROOT_DIR="${INSTALL_PREFIX}"
+    -DCSXCAD_ROOT_DIR="${INSTALL_PREFIX}" \
+    -DFPARSER_ROOT_DIR="${INSTALL_PREFIX}"
 make -j"$(nproc)"
 make install
 popd
