@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Build a KiCad PCM-compatible .zip package for distribution.
 
-KiCad's Plugin and Content Manager (PCM) expects a .zip with this structure:
-  <plugin-name>/
-    metadata.json
-    plugins/
+KiCad's Plugin and Content Manager (PCM) expects a .zip whose ROOT holds
+metadata.json, with plugins/ and resources/ alongside it.  There must be NO
+wrapping top-level folder — PCM reads metadata.json from the archive root:
+  metadata.json
+  plugins/
+    simsuite/
       __init__.py
       plugin.py
       ...
-    resources/
-      icon.png
-      ...
+  resources/
+    icon.png
 
 Usage:
   python3 scripts/make_pcm_package.py [--output /path/to/output.zip] [--version 0.1.0]
@@ -270,20 +271,16 @@ def main() -> None:
             else:
                 print("[packager] WARNING: --include-vendor set but vendor/openems/lib not populated")
 
-        # ── 6. Write the .zip ───────────────────────────────────────────────
+        # ── 6. Write the .zip ────────────────────────────────────────────────
+        # KiCad PCM looks for metadata.json at the ARCHIVE ROOT, with plugins/
+        # and resources/ alongside it.  Wrapping everything in a top-level
+        # kicad-simsuite-<ver>/ folder makes PCM report "archive does not
+        # contain a valid metadata.json file", so write the entries un-prefixed.
         output.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(str(output), "w", zipfile.ZIP_DEFLATED) as zf:
-            # metadata.json at root
-            zip_write_file(zf, plugin_root / "metadata.json",
-                           f"kicad-simsuite-{version}/metadata.json")
-
-            # plugins/ tree
-            zip_write_dir(zf, plugins_dir,
-                          f"kicad-simsuite-{version}/{PLUGIN_SUBDIR}")
-
-            # resources/ tree
-            zip_write_dir(zf, resources_dir.parent,
-                          f"kicad-simsuite-{version}/{RESOURCES_SUBDIR}")
+            zip_write_file(zf, plugin_root / "metadata.json", "metadata.json")
+            zip_write_dir(zf, plugins_dir, PLUGIN_SUBDIR)
+            zip_write_dir(zf, resources_dir.parent, RESOURCES_SUBDIR)
 
         size = output.stat().st_size
         print(f"\n[packager] ✓ Package written  {output}")
