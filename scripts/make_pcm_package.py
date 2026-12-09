@@ -202,7 +202,9 @@ def main() -> None:
         def ignore_filter(src: str, names: list[str]) -> set[str]:
             ignored: set[str] = set()
             for n in names:
-                if n in ("__pycache__", "build", "_build"):
+                if n == "__pycache__" or n == "_build" or n.startswith("build"):
+                    # build, build314, build.poisoned-*, build.stale-* — no
+                    # CMake scratch trees belong in a PCM package.
                     ignored.add(n)
                 elif n.startswith(".egg-info") or n.endswith((".pyc", ".pyo", ".o", ".o.d")):
                     ignored.add(n)
@@ -213,6 +215,8 @@ def main() -> None:
                     # binaries when not --skip-cpp). A stale .so lacking
                     # the truncated-CV boundary fix would silently
                     # activate the buggy fast path on matching ABIs.
+                    # (The vendor bundle's .so files are copied separately
+                    # by the section-5 overlay, which has no ignore filter.)
                     ignored.add(n)
             return ignored
 
@@ -237,13 +241,19 @@ def main() -> None:
             shutil.copytree(str(src_icon_dir), str(icon_dir_res))
 
         # ── 5. Vendor bundle (optional) ─────────────────────────────────────
+        # Runtime detection (app/config.py) looks for the bundle INSIDE the
+        # package at simsuite/vendor/openems/ — NOT under resources/. The
+        # copytree above deliberately excludes *.so (stale-binary guard), so
+        # here we overlay the populated vendor tree including binaries.
         if args.include_vendor:
             vendor_src = SUITE_DIR / "vendor" / "openems"
-            if vendor_src.exists():
-                print(f"[packager] Including vendor bundle ({sum(f.stat().st_size for f in vendor_src.rglob('*') if f.is_file()) / 1e6:.1f} MB)")
-                shutil.copytree(str(vendor_src), str(resources_dir / "openems"))
+            if (vendor_src / "lib").is_dir():
+                size_mb = sum(f.stat().st_size for f in vendor_src.rglob("*") if f.is_file()) / 1e6
+                print(f"[packager] Including vendor bundle ({size_mb:.1f} MB) -> plugins/simsuite/vendor/openems")
+                shutil.copytree(str(vendor_src), str(plugin_pkg / "vendor" / "openems"),
+                                dirs_exist_ok=True)
             else:
-                print("[packager] WARNING: --include-vendor set but vendor/openems/ not found")
+                print("[packager] WARNING: --include-vendor set but vendor/openems/lib not populated")
 
         # ── 6. Write the .zip ───────────────────────────────────────────────
         output.parent.mkdir(parents=True, exist_ok=True)
