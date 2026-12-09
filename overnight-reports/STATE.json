@@ -14,11 +14,16 @@
   "baseline_tests": "86 passed",
   "photos_dir": "overnight-reports/figs",
   "openems": {
-    "status": "building (restarted ~03:10 EST after CMake-4 policy fix; track via pgrep -f build_openems, bg_session stale)",
+    "status": "building (restart #2 ~03:20 EST: fparser source-built into prefix; build script exports CMAKE_PREFIX_PATH; track via pgrep -f build_openems)",
     "build_log": "/home/andre/.hermes/cache/scratch/simsuite-overnight/openems-build.log",
     "install_prefix": "/home/andre/.local/openems",
-    "bg_session": "proc_c0a0af8bbcb7",
-    "known_risks": ["fparser-devel missing (no sudo)", "VTK 9.5 vs openEMS 0.0.36", "GCC 15 strictness"]
+    "bg_session": "proc_d3957e89bd35 (restart #1, superseded — use pgrep -f build_openems)",
+    "fparser_fix": "CSXCAD needs fparser (thliebig/fparser fork, NOT the povusers original): cloned to /tmp/openems-build-src/fparser, cmake-built + installed into the prefix. Fedora has no fparser-devel and sudo needs a password. build_openems.sh now exports CMAKE_PREFIX_PATH=prefix.",
+    "open_questions": [
+      "CSXCAD repo builds NO python bindings (no swig/python in its cmake) but sim scripts do 'from CSXCAD import ContinuousStructure' — verify the openEMS python package provides the CSXCAD module after build: run the bridge-script import trio with PYTHONPATH/LD_LIBRARY_PATH from config._build_env_for_subprocess",
+      "ENABLE_PYTHON/PYTHON_EXECUTABLE 'unused variable' warnings for CSXCAD are harmless (its cmake ignores them)",
+      "VTK 9.5 vs openEMS 0.0.36 + GCC 15 strictness remain possible build breakers"
+    ]
   },
   "tasks": [
     {"id": "T0", "title": "Setup + baseline (branch, checkpoint, tests, mission files, figures, build launch)", "status": "done", "notes": "Hermes setup ~03:00 EST; checkpoint 9db6cac"},

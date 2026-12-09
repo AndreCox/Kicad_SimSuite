@@ -23,6 +23,9 @@ OPENEMS_VERSION="${OPENEMS_VERSION:-0.0.36}"
 CSXCAD_VERSION="${CSXCAD_VERSION:-0.6.2}"
 INSTALL_PREFIX="${1:-/tmp/openems-build}"
 BUILD_DIR="/tmp/openems-build-src"
+# fparser (CSXCAD dependency, no Fedora package + no sudo) is source-built
+# into the same prefix — make cmake's find_library/find_path search it.
+export CMAKE_PREFIX_PATH="${INSTALL_PREFIX}:${CMAKE_PREFIX_PATH:-}"
 
 echo "=== Building openEMS v${OPENEMS_VERSION} + CSXCAD v${CSXCAD_VERSION} ==="
 echo "Install prefix: ${INSTALL_PREFIX}"
