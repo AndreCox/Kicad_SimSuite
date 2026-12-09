@@ -60,6 +60,18 @@ class SimulationResult:
     n_ports: int = 0
 
 
+@dataclass
+class SMatrixResult:
+    """Result of a full per-port-excitation S-matrix sweep (run_smatrix)."""
+    success: bool = False
+    n_ports: int = 0
+    runs_completed: int = 0
+    freq_hz: np.ndarray | None = None
+    s_matrix: np.ndarray | None = None  # (nfreq, n, n) complex; [:, i, j] = S_ij
+    touchstone_path: str | None = None
+    stderr: str = ''
+
+
 def _probe_python_version(python_bin: str) -> tuple[int, int] | None:
     """Best-effort: ask ``python_bin`` for its (major, minor) version.
 
@@ -173,8 +185,24 @@ class OpenEMSProject:
             self._ports.append(SimulationPort(num, net.net_name, net.segments[-1].end_mm[0],
                                               net.segments[-1].end_mm[1], impedance, True))
 
-    def generate_script(self, sim_path: str = '/tmp/simsuite_openems') -> str:
+    def generate_script(self, sim_path: str = '/tmp/simsuite_openems',
+                        excite_only: int | None = None) -> str:
+        """Generate the child-process openEMS script.
+
+        ``excite_only`` (1-based port number) restricts excitation to a
+        single port: the run then contributes exactly one COLUMN of the
+        S-matrix and serializes it to ``s_col_<n>.npz`` for assembly by
+        :meth:`run_smatrix`. When None, every port flagged ``excite`` is
+        excited in the single run and the full-matrix Touchstone is written
+        directly (columns of unexcited ports are NOT meaningful in that mode
+        — use run_smatrix for a complete N-port S-matrix).
+        """
         cfg = self._config
+        if excite_only is not None:
+            if not isinstance(excite_only, int) or not (1 <= excite_only <= len(self._ports)):
+                raise ValueError(
+                    f'excite_only={excite_only!r} out of range: project has '
+                    f'{len(self._ports)} port(s)')
         lines: list[str] = []
         _w = lines.append
 
@@ -314,7 +342,10 @@ class OpenEMSProject:
             z_top = t.z_mm
             port_num = port.number
             R = port.impedance
-            excite_val = 1 if port.excite else 0
+            if excite_only is not None:
+                excite_val = 1 if port.number == excite_only else 0
+            else:
+                excite_val = 1 if port.excite else 0
             _w(f'_p = LumpedPort(CSX, {port_num}, {R}, '
                f'({port_x:.4f}, {port_y - w/2:.4f}, 0), '
                f'({port_x:.4f}, {port_y + w/2:.4f}, {z_top:.4f}), '
@@ -350,6 +381,27 @@ class OpenEMSProject:
 
         max_freq_ghz = cfg.max_freq_ghz
         _w('# ----- Post-process: CalcPort + Touchstone -----')
+        if excite_only is not None:
+            # Per-port excitation sweep: this run contributes ONE column of
+            # the S-matrix (column `excite_only`: S_ij for every port i, with
+            # port `excite_only` driven). Serialize freq + column to an npz
+            # so run_smatrix() can assemble the full N-port matrix from N
+            # runs. Early return keeps the default single-run path byte-for-
+            # byte identical.
+            _w(f'freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
+            _w('for p in port_objs:')
+            _w('    p.CalcPort(sim_path, freq, ref_impedance=50)')
+            _w(f'exc_port = port_objs[{excite_only - 1}]')
+            _w('den = exc_port.uf_inc')
+            _w('num = np.stack([pi.uf_ref for pi in port_objs], axis=1).astype(complex)')
+            _w('s_col = np.divide(num, den[:, None],')
+            _w('                  out=np.zeros_like(num),')
+            _w('                  where=np.abs(den)[:, None] > 1e-15)')
+            _w(f"np.savez(os.path.join(sim_path, 's_col_{excite_only}.npz'),")
+            _w('          freq=freq, s_col=s_col)')
+            _w(f'print(f"Column {excite_only}/{{len(port_objs)}} written", flush=True)')
+            _w('print("SIMULATION COMPLETE", flush=True)')
+            return '\n'.join(lines)
         _w('n_ports = len(port_objs)')
         _w('if n_ports >= 2:')
         _w(f'    freq = np.linspace(1e6, {max_freq_ghz}e9, 1001)')
@@ -400,15 +452,16 @@ class OpenEMSProject:
 
         return '\n'.join(lines)
 
-    def run(self, python_bin: str | None = None, sim_path: str = '/tmp/simsuite_openems',
-            timeout: int = 600) -> SimulationResult:
-        # Default to the interpreter running SimSuite: the openEMS Python
-        # bindings are built for a specific CPython ABI, and a bare
-        # 'python3' on PATH can be a different version (-> the child fails
-        # to load the .so, e.g. "No module named 'CSXCAD.CSXCAD'").
+    def _run_script(self, script: str, python_bin: str | None,
+                    timeout: int) -> tuple[int, str, str]:
+        """Write ``script`` to a temp file and execute it with ``python_bin``.
+
+        Resolves the child interpreter's ABI so the ABI-matched openEMS
+        bindings directory lands on the child's PYTHONPATH. Propagates
+        FileNotFoundError / TimeoutExpired; callers decide how to report.
+        """
         if python_bin is None:
             python_bin = sys.executable or 'python3'
-        script = self.generate_script(sim_path)
         # Build the environment for the child process so it can import openEMS
         # even when we're using a bundled/vendor install or a custom prefix.
         # Probe the child's actual ABI: bindings are CPython-version-tagged,
@@ -425,32 +478,26 @@ class OpenEMSProject:
             f.write(script)
             script_path = f.name
         try:
-            result = subprocess.run(
+            proc = subprocess.run(
                 [python_bin, script_path],
                 capture_output=True, text=True, timeout=timeout,
                 env=child_env,
             )
-            touchstone = None
-            sp = Path(sim_path)
-            for ext in ['.s%dp' % len(self._ports), '.s2p', '.s4p']:
-                ts = sp / f'port{ext}'
-                if ts.exists():
-                    touchstone = str(ts)
-                    break
-            if result.returncode == 0 or (result.returncode != 0 and touchstone):
-                return SimulationResult(
-                    touchstone_path=touchstone,
-                    success=result.returncode == 0,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                    n_ports=len(self._ports),
-                )
-            return SimulationResult(
-                success=False,
-                stdout=result.stdout,
-                stderr=result.stderr,
-                n_ports=len(self._ports),
-            )
+            return proc.returncode, proc.stdout, proc.stderr
+        finally:
+            os.unlink(script_path)
+
+    def run(self, python_bin: str | None = None, sim_path: str = '/tmp/simsuite_openems',
+            timeout: int = 600) -> SimulationResult:
+        # Default to the interpreter running SimSuite: the openEMS Python
+        # bindings are built for a specific CPython ABI, and a bare
+        # 'python3' on PATH can be a different version (-> the child fails
+        # to load the .so, e.g. "No module named 'CSXCAD.CSXCAD'").
+        if python_bin is None:
+            python_bin = sys.executable or 'python3'
+        script = self.generate_script(sim_path)
+        try:
+            returncode, stdout, stderr = self._run_script(script, python_bin, timeout)
         except FileNotFoundError:
             return SimulationResult(
                 success=False,
@@ -458,5 +505,98 @@ class OpenEMSProject:
                 stderr=f'Python interpreter not found: {python_bin}',
                 n_ports=len(self._ports),
             )
-        finally:
-            os.unlink(script_path)
+        touchstone = None
+        sp = Path(sim_path)
+        for ext in ['.s%dp' % len(self._ports), '.s2p', '.s4p']:
+            ts = sp / f'port{ext}'
+            if ts.exists():
+                touchstone = str(ts)
+                break
+        if returncode == 0 or (returncode != 0 and touchstone):
+            return SimulationResult(
+                touchstone_path=touchstone,
+                success=returncode == 0,
+                stdout=stdout,
+                stderr=stderr,
+                n_ports=len(self._ports),
+            )
+        return SimulationResult(
+            success=False,
+            stdout=stdout,
+            stderr=stderr,
+            n_ports=len(self._ports),
+        )
+
+    def run_smatrix(self, sim_path: str = '/tmp/simsuite_openems_smatrix',
+                    python_bin: str | None = None,
+                    timeout: int = 600) -> SMatrixResult:
+        """Full N-port S-matrix via per-port excitation (one FDTD run per port).
+
+        Run ``j`` excites ONLY port ``j`` and serializes its S-column
+        (``s_col_j.npz``); the columns are assembled into the full
+        ``(nfreq, n, n)`` matrix and written as a combined ``port.sNp``
+        Touchstone under ``sim_path``. This replaces the old single-run
+        approximation, where columns of unexcited ports were meaningless.
+
+        Cost: n FDTD runs (each with its own ``_port<j>`` subdirectory under
+        ``sim_path``). For passive reciprocal structures the result should
+        satisfy S_ij ≈ S_ji — a useful sanity check.
+        """
+        n = len(self._ports)
+        result = SMatrixResult(n_ports=n)
+        if n == 0:
+            result.stderr = 'run_smatrix: no ports defined on this project'
+            return result
+        if python_bin is None:
+            python_bin = sys.executable or 'python3'
+        columns: list[np.ndarray] = []
+        freq: np.ndarray | None = None
+        errors: list[str] = []
+        try:
+            for j in range(1, n + 1):
+                port_sim = os.path.join(sim_path, f'_port{j}')
+                script = self.generate_script(port_sim, excite_only=j)
+                returncode, _stdout, stderr = self._run_script(script, python_bin, timeout)
+                npz = Path(port_sim) / f's_col_{j}.npz'
+                if returncode != 0 or not npz.exists():
+                    errors.append(f'port {j} run failed (rc={returncode}): '
+                                  f'{(stderr or "").strip()[-400:]}')
+                    break
+                with np.load(npz) as data:
+                    col = np.asarray(data['s_col'])
+                    if freq is None:
+                        freq = np.asarray(data['freq'])
+                if col.ndim != 2 or col.shape[1] != n or col.shape[0] != len(freq):
+                    errors.append(f'port {j} column has wrong shape {col.shape} '
+                                  f'(expected ({len(freq)}, {n}))')
+                    break
+                columns.append(col)
+                result.runs_completed += 1
+            if len(columns) != n or freq is None:
+                result.stderr = '\n'.join(errors) or f'only {len(columns)}/{n} columns computed'
+                return result
+            s_matrix = np.empty((len(freq), n, n), dtype=complex)
+            for j, col in enumerate(columns):
+                s_matrix[:, :, j] = col
+            os.makedirs(sim_path, exist_ok=True)
+            ts_path = os.path.join(sim_path, f'port.s{n}p')
+            with open(ts_path, 'w') as fh:
+                fh.write('! Generated by KiCad SimSuite openEMS '
+                         '(per-port excitation sweep)\n')
+                fh.write('# GHz S MA R 50\n')
+                for k in range(len(freq)):
+                    line = f'{freq[k] / 1e9:.9f}'
+                    for j in range(n):
+                        for i in range(n):
+                            mag = abs(s_matrix[k, i, j])
+                            ang = np.angle(s_matrix[k, i, j], deg=True)
+                            line += f' {mag:.10f} {ang:.6f}'
+                    fh.write(line + '\n')
+            result.success = True
+            result.freq_hz = freq
+            result.s_matrix = s_matrix
+            result.touchstone_path = ts_path
+            return result
+        except FileNotFoundError:
+            result.stderr = f'Python interpreter not found: {python_bin}'
+            return result
