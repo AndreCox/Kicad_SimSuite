@@ -127,7 +127,15 @@ def copper_mask_overlap(nx: int, ny: int, x0: float, y0: float,
     for poly in polys:
         if poly.is_empty:
             continue
-        hits = np.asarray(tree.query(poly), dtype=int)  # intersects
+        # Exact intersection test. A predicate-less STRtree.query filters
+        # by bounding box only, which over-marks every control volume that
+        # falls inside a large polygon's bbox: a full-board pour with
+        # clearance holes would rasterize to a solid rectangle instead of
+        # its true outline. 'intersects' refines each candidate exactly,
+        # so holes/notches are honoured while thin tracks still rasterize
+        # to continuous chains (a CV touching the trace counts as hitting).
+        hits = np.asarray(
+            tree.query(poly, predicate='intersects'), dtype=int)
         mask[hits] = True
 
     return mask.reshape(nx, ny)
