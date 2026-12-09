@@ -267,15 +267,28 @@ class PIPanel(wx.Panel):
         if not self._plugin:
             return
         self._log.AppendText("\nReloading board from KiCad...\n")
-        self._plugin.load_board()
-        board_data = getattr(self._plugin, 'board', None)
-        if not board_data:
-            wx.MessageBox(
-                "No board loaded. Open a PCB in KiCad first.",
-                "Error", wx.OK | wx.ICON_ERROR,
-            )
-            return
-        self._do_update_rails(board_data)
+        self._btn_update_rails.Disable()
+
+        # The IPC server lives in the same process as this UI thread; a
+        # synchronous get_board() here would starve its dispatch loop.
+        # Reload on a worker thread and marshal the result back.
+        def _worker():
+            self._plugin.load_board()
+            board_data = getattr(self._plugin, "board", None)
+
+            def _done():
+                self._btn_update_rails.Enable()
+                if not board_data:
+                    wx.MessageBox(
+                        "No board loaded. Open a PCB in KiCad first.",
+                        "Error", wx.OK | wx.ICON_ERROR,
+                    )
+                    return
+                self._do_update_rails(board_data)
+
+            wx.CallAfter(_done)
+
+        threading.Thread(target=_worker, daemon=True, name="simsuite-reload").start()
 
     def _do_update_rails(self, board_data: BoardData):
         """Re-scan rails, preserve BCs, auto-rerun if results existed."""
@@ -587,12 +600,26 @@ class PIPanel(wx.Panel):
     def _on_solve(self, event):
         if not self._current_rail or not self._plugin:
             return
-        # Reload board from KiCad to pick up any changes (zone rebuilds, etc.)
-        self._plugin.load_board()
-        self._board = self._plugin.board
-        if not self._board:
-            return
+        # Reload the board from KiCad on a worker thread: synchronous IPC on
+        # the UI thread would starve the in-process API server's dispatch loop.
+        def _worker():
+            self._plugin.load_board()
+
+            def _done():
+                self._board = self._plugin.board
+                if not self._board:
+                    return
+                self._solve_with_board()
+
+            wx.CallAfter(_done)
+
+        threading.Thread(target=_worker, daemon=True, name="simsuite-solve-reload").start()
+
+    def _solve_with_board(self):
         rail = self._current_rail
+        board = self._board
+        if rail is None or board is None:
+            return
         if not rail.sources and not rail.loads:
             wx.MessageBox("Add at least one source or load.", "No BCs", wx.OK | wx.ICON_WARNING)
             return
@@ -635,7 +662,7 @@ class PIPanel(wx.Panel):
         self._btn_solve.SetLabel("Solving...")
         self._log.AppendText("  Starting solve...\n")
 
-        net_extractor = NetExtractor(self._board)
+        net_extractor = NetExtractor(board)
 
         def _on_progress(msg):
             wx.CallAfter(_safe_log, self._log, f"  {msg}\n")
@@ -690,7 +717,7 @@ class PIPanel(wx.Panel):
         else:
             # Standard (non-thermal) solve — run in background thread
             PISolver.solve_threaded(
-                board=self._board,
+                board=board,
                 net_extractor=net_extractor,
                 net_name=rail.net_name,
                 voltage_sources=vs,

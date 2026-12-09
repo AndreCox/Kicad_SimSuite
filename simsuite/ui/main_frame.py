@@ -61,7 +61,13 @@ class SimSuiteFrame(wx.Frame):
 
     def _on_close(self, event):
         self._mgr.UnInit()
+        plugin = getattr(self, "_plugin", None)
+        if plugin is not None:
+            plugin.on_frame_closed()
         event.Skip()
+
+    def set_status(self, text):
+        self._statusbar.SetStatusText(text)
 
     def on_board_changed(self):
         self._update_board_info()

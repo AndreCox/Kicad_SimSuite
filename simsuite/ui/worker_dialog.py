@@ -29,9 +29,12 @@ class WorkerDialog(wx.Dialog):
         vbox.Add(btns, 0, wx.ALL | wx.ALIGN_RIGHT, 8)
         self.SetSizer(vbox)
 
-        self._ok_btn = self.GetAffirmativeButton()
-        self._ok_btn.Disable()
-        self._ok_btn.SetLabel("Close")
+        # wxPython has no GetAffirmativeButton(); the affirmative button is
+        # found by its id (GetAffirmativeId() -> wx.ID_OK for this sizer).
+        self._ok_btn = self.FindWindowById(self.GetAffirmativeId())
+        if self._ok_btn is not None:
+            self._ok_btn.Disable()
+            self._ok_btn.SetLabel("Close")
 
         self.Bind(wx.EVT_CLOSE, self._on_close)
         self._timer = wx.Timer(self)
@@ -62,7 +65,8 @@ class WorkerDialog(wx.Dialog):
             self._timer.Stop()
             ok, message = self._result
             self._log.AppendText(("\n" if lines else "") + message + "\n")
-            self._ok_btn.Enable()
+            if self._ok_btn is not None:
+                self._ok_btn.Enable()
 
     def _on_close(self, event):
         if not self._done:

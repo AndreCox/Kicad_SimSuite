@@ -92,10 +92,26 @@ def _module_available(mod_name: str) -> bool:
 
 
 def _add_deps_dir_to_path() -> None:
-    """Append the cache dir to sys.path if it exists (never shadows KiCad)."""
-    d = str(deps_dir())
-    if Path(d).is_dir() and d not in sys.path:
-        sys.path.append(d)
+    """Append the cache dir and the user site-packages dir to sys.path.
+
+    Both are appended (never prepended) so user-installed packages can
+    never shadow KiCad's own modules.  The user site-packages directory is
+    included explicitly because KiCad's embedded interpreter may not run
+    the normal user-site startup — ``pip install --user`` packages would
+    then be invisible to dependency detection inside KiCad even though a
+    standalone Python finds them.
+    """
+    candidates = [str(deps_dir())]
+    try:
+        import site
+        user_site = site.getusersitepackages()
+        if user_site:
+            candidates.append(user_site)
+    except Exception:
+        pass
+    for d in candidates:
+        if Path(d).is_dir() and d not in sys.path:
+            sys.path.append(d)
 
 
 def check_deps() -> tuple[list[str], list[str]]:
