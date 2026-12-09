@@ -165,14 +165,18 @@ def main(argv=None) -> int:
 
     e_max = float(e_fd.magnitude.max())
     h_max = float(h_fd.magnitude.max())
+    # mask the 2 outermost mesh layers (PML residual) so isosurfaces close
+    # inside the domain instead of being clipped at the box walls
     p1 = render_isosurfaces(
         e_fd, OUT / 'fig5_em3d_efield_iso.png', context=context, zoom=1.7,
+        boundary_mask_cells=2,
         levels=(0.10 * e_max, 0.28 * e_max),
         title=f'Microstrip  |E| isosurfaces  (t = {e_fd.time_s * 1e9:.2f} ns)',
         unit='V/m',
     )
     p2 = render_isosurfaces(
         h_fd, OUT / 'fig6_em3d_hfield_iso.png', context=context, zoom=1.7,
+        boundary_mask_cells=2,
         levels=(0.10 * h_max, 0.28 * h_max),
         camera_azimuth=-40.0, camera_elevation=28.0,
         title=f'Microstrip  |H| isosurfaces  (t = {h_fd.time_s * 1e9:.2f} ns)',

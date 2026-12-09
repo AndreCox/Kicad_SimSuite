@@ -155,6 +155,7 @@ def render_isosurfaces(
     camera_azimuth: float = 35.0,
     camera_elevation: float = 22.0,
     zoom: float = 1.0,
+    boundary_mask_cells: int = 0,
     title: str = '',
     unit: str = '',
     level_colors: tuple[tuple[float, float, float], tuple[float, float, float]] = (
@@ -168,10 +169,27 @@ def render_isosurfaces(
     ``levels`` are absolute thresholds in field units; when ``None`` they are
     derived from the 60th/88th percentile of the non-zero magnitudes, which
     is robust against a single hot pixel (e.g. at a port corner).
+
+    ``boundary_mask_cells`` zeroes the outermost N mesh layers before
+    contouring and level selection.  Fields in the PML/absorber region are
+    numerical residuals rather than physical-domain fields; unmasked, they
+    can slice isosurfaces open at the domain boundary (flat clipped patches
+    pressed against the walls in the render).  No-op when the grid is too
+    small to mask (``min(dims) <= 2 * N``) — there the mask would delete
+    the field entirely.
     """
     import vtk
 
     mag = fd.magnitude
+    n_mask = int(boundary_mask_cells)
+    if n_mask > 0 and min(mag.shape) > 2 * n_mask:
+        mag = mag.copy()
+        mag[:n_mask] = 0.0
+        mag[-n_mask:] = 0.0
+        mag[:, :n_mask] = 0.0
+        mag[:, -n_mask:] = 0.0
+        mag[:, :, :n_mask] = 0.0
+        mag[:, :, -n_mask:] = 0.0
     nonzero = mag[mag > 0]
     if nonzero.size == 0:
         raise ValueError('Field magnitude is zero everywhere — nothing to render')

@@ -136,3 +136,24 @@ class TestRenderIsosurfaces:
         fd.field_values = np.zeros_like(fd.field_values)
         with pytest.raises(ValueError, match='zero everywhere'):
             render_isosurfaces(fd, tmp_path / 'iso.png')
+
+    def test_boundary_mask_partial_renders(self, tmp_path):
+        vtk = pytest.importorskip('vtk')
+        fd = _synthetic_field(nx=12, ny=10, nz=8)
+        out = tmp_path / 'iso_masked.png'
+        p = render_isosurfaces(fd, out, boundary_mask_cells=1,
+                               levels=(0.1, 0.5))
+        assert p.exists() and p.stat().st_size > 1000
+
+    def test_boundary_mask_removes_shell_only_field(self, tmp_path):
+        vtk = pytest.importorskip('vtk')
+        fd = _synthetic_field(nx=12, ny=10, nz=8)
+        fd.field_values = np.zeros_like(fd.field_values)
+        fd.field_values[0, 0, 0, 0] = 2.0   # corner node: inside the shell
+        # masking one cell layer deletes the only non-zero node -> guard fires
+        with pytest.raises(ValueError, match='zero everywhere'):
+            render_isosurfaces(fd, tmp_path / 'masked.png',
+                               boundary_mask_cells=1)
+        # without the mask the same field renders
+        p = render_isosurfaces(fd, tmp_path / 'unmasked.png')
+        assert p.exists() and p.stat().st_size > 1000
