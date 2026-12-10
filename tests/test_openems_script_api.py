@@ -25,10 +25,14 @@ when the bindings are installed:
 
 Skip policy: all tests skip cleanly when openEMS bindings are not
 installed (graceful-degradation rule from OVERNIGHT_MISSION.md).
+Exception: the text-level geometry regressions (``TestLayerZMap``,
+``TestUnorderedNetMetalGeometry``) assert on the generated script text
+only and run WITHOUT the bindings.
 """
 import ast
 import itertools
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -38,7 +42,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
+from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject, build_layer_z_map
 from simsuite.si.stackup import DielectricLayer, StackupBuild
 from simsuite.si.trace_extractor import TraceNet, TraceSegment
 
@@ -713,6 +717,168 @@ class TestUnorderedNetMetalGeometry(unittest.TestCase):
         self.assertAlmostEqual(xmax, 5.0, places=3)
         self.assertAlmostEqual(ymin, 2.0 - 0.15, places=3)
         self.assertAlmostEqual(ymax, 2.0 + 0.15, places=3)
+
+
+class TestLayerZMap(unittest.TestCase):
+    """Regression for the panel copper-layer→z mapping (audit §23).
+
+    The panels used to map EVERY copper layer to the same z (the sum
+    of all dielectric thicknesses) and take the reference ground from
+    ``copper_layers[0]`` — the TOP layer.  Traces and the GND plane
+    therefore landed COPLANAR, and the port voltage probe (which spans
+    the trace plane down to the ground plane) referenced empty space:
+    a degenerate FDTD structure.  ``build_layer_z_map`` now gives each
+    copper layer the dielectric depth below it (z = 0 at the BOTTOM
+    plane, increasing upward) and the panels place the ground on the
+    bottom layer.
+
+    Fixture: 4 copper layers (ids 0..3, top→bottom) over an ASYMMETRIC
+    stack — top gap 0.2 mm, core 1.0 mm, bottom gap 0.5 mm — so a
+    top→bottom vs bottom→up accumulation cannot be confused.
+    """
+
+    THICK = (0.2, 1.0, 0.5)   # top→bottom dielectric gaps [mm]
+
+    class _Copper:
+        def __init__(self, layer_id: int):
+            self.id = layer_id
+
+    def _board(self):
+        class _B:
+            copper_layers = tuple(self._Copper(i) for i in range(4))
+        return _B()
+
+    def _stackup(self):
+        return StackupBuild(layers=[
+            DielectricLayer(thickness_mm=t, er=4.3) for t in self.THICK])
+
+    # ---- build_layer_z_map unit level ----
+
+    def test_z_map_depths_bottom_up(self):
+        z = build_layer_z_map(self._board(), self._stackup())
+        # z = 0 at the bottom copper; each layer sits on top of the
+        # dielectric below it (asymmetric stack 0.2/1.0/0.5).
+        self.assertAlmostEqual(z[3], 0.0)
+        self.assertAlmostEqual(z[2], 0.5)
+        self.assertAlmostEqual(z[1], 1.5)
+        self.assertAlmostEqual(z[0], 1.7)
+        zs = [z[i] for i in range(4)]
+        self.assertEqual(zs, sorted(zs, reverse=True))
+        self.assertTrue(all(v >= 0.0 for v in zs))
+
+    def test_z_map_fallback_without_stackup(self):
+        z = build_layer_z_map(self._board(), None, trace_z_fallback=0.8)
+        self.assertAlmostEqual(z[3], 0.0)          # bottom = reference
+        self.assertTrue(all(z[i] == 0.8 for i in range(3)))
+
+    def test_z_map_incomplete_stackup_uses_fallback(self):
+        sb = StackupBuild(layers=[DielectricLayer(thickness_mm=0.2, er=4.3)])
+        z = build_layer_z_map(self._board(), sb, trace_z_fallback=0.8)
+        self.assertAlmostEqual(z[3], 0.0)
+        self.assertTrue(all(z[i] == 0.8 for i in range(3)))
+
+    def test_z_map_empty_board(self):
+        class _B:
+            copper_layers: tuple = ()
+        self.assertEqual(build_layer_z_map(_B(), self._stackup()), {})
+
+    # ---- generated-script level: the panels' exact call sequence ----
+
+    def _project_panel_path(self) -> str:
+        """Build the project the way the SI/EM panels do after the fix:
+        build_layer_z_map → ground on the bottom layer → trace at its
+        own layer depth → end ports."""
+        net = TraceNet('TOP', [
+            TraceSegment('TOP', 0, (1.0, 3.0), (10.0, 3.0), 0.3, 4.0),
+        ])
+        project = OpenEMSProject(OpenEMSConfig(fdtd_resolution=0.5))
+        project.set_stackup(self._stackup())
+        project.set_board_bounds(0, 0, 12, 6)
+        layer_to_z = build_layer_z_map(self._board(), self._stackup(),
+                                       trace_z_fallback=0.8)
+        ground_layer = self._board().copper_layers[-1]
+        project.add_ground_plane(ground_layer.id, layer_to_z)
+        project.add_microstrip_trace(net, layer_to_z)
+        project.add_trace_ports(net, excite_port_at_start=True)
+        return project.generate_script('/tmp/x')
+
+    def test_trace_and_ground_not_coplanar(self):
+        script = self._project_panel_path()
+        gnd_z = self._box_zs(script, 'gnd_0')
+        trc_z = self._box_zs(script, 'trace_0')
+        self.assertTrue(gnd_z, 'no gnd metal box generated')
+        self.assertTrue(trc_z, 'no trace metal box generated')
+        # Ground plane on the bottom reference plane; trace on its own
+        # layer.  The old bug made every layer share one z, so trace
+        # and GND were coplanar.
+        self.assertTrue(all(abs(z) < 1e-9 for z in gnd_z), gnd_z)
+        self.assertTrue(all(abs(z - 1.7) < 1e-9 for z in trc_z), trc_z)
+
+    def test_substrate_boxes_keep_epsilon_at_physical_depth(self):
+        script = self._project_panel_path()
+        boxes = self._substrate_boxes(script)
+        self.assertEqual(set(boxes), {0, 1, 2})
+        # Bottom-up stacking: the bottom gap (0.5 mm) must be the
+        # bottom box, the top gap (0.2 mm) the top box.
+        self.assertAlmostEqual(boxes[2][0], 0.0)
+        self.assertAlmostEqual(boxes[2][1], 0.5)
+        self.assertAlmostEqual(boxes[1][0], 0.5)
+        self.assertAlmostEqual(boxes[1][1], 1.5)
+        self.assertAlmostEqual(boxes[0][0], 1.5)
+        self.assertAlmostEqual(boxes[0][1], 1.7)
+
+    def test_dielectric_interface_mesh_lines_at_physical_depth(self):
+        script = self._project_panel_path()
+        # res=0.5 → base z grid [0, 0.425, 0.85, 1.275, 1.7], spacing
+        # 0.425; an interface plane survives only if it is farther
+        # than spacing/4 from the grid.  Bottom-up accumulation puts
+        # the interfaces at 0.5/1.5 → only 1.5 survives (0.5 is too
+        # close to 0.425).  The old top→bottom accumulation would have
+        # produced 0.2/1.2 instead.
+        self.assertEqual(self._extra_z(script), [1.5])
+
+    def test_port_probe_spans_trace_plane_to_ground(self):
+        script = self._project_panel_path()
+        ports = self._msl_ports(script)
+        self.assertGreaterEqual(len(ports), 2)
+        for start, stop in ports:
+            # Voltage probe: trace plane down to the ground plane.
+            self.assertAlmostEqual(start[2], 1.7, places=3)
+            self.assertAlmostEqual(stop[2], 0.0, places=3)
+
+    # ---- regex helpers ----
+
+    @staticmethod
+    def _box_zs(script, var):
+        rx = re.compile(
+            re.escape(var) + r'\.AddBox\(start=\(([-\d.]+), ([-\d.]+), '
+            r'([-\d.]+)\), stop=\(([-\d.]+), ([-\d.]+), ([-\d.]+)\)')
+        return [float(m[2]) for m in rx.findall(script)]
+
+    @staticmethod
+    def _substrate_boxes(script):
+        rx = re.compile(
+            r'substrate_(\d+)\.AddBox\(start=\(([-\d.]+), ([-\d.]+), '
+            r'([-\d.]+)\), stop=\(([-\d.]+), ([-\d.]+), ([-\d.]+)\)')
+        return {int(m[0]): (float(m[3]), float(m[6]))
+                for m in rx.findall(script)}
+
+    @staticmethod
+    def _extra_z(script):
+        rx = re.compile(r'^for z in \[([-\d.,\s]+)\]:', re.M)
+        m = rx.search(script)
+        if not m:
+            return []
+        return [float(v) for v in m.group(1).split(',') if v.strip()]
+
+    @staticmethod
+    def _msl_ports(script):
+        rx = re.compile(
+            r'MSLPort\(CSX, \d+, \w+, \(([-\d.]+), ([-\d.]+), '
+            r'([-\d.]+)\), \(([-\d.]+), ([-\d.]+), ([-\d.]+)\)')
+        return [(tuple(float(v) for v in m[0:3]),
+                 tuple(float(v) for v in m[3:6]))
+                for m in rx.findall(script)]
 
 
 if __name__ == '__main__':

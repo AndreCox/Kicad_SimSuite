@@ -171,6 +171,39 @@ def _probe_python_version(python_bin: str) -> tuple[int, int] | None:
     return None
 
 
+def build_layer_z_map(board, stackup: StackupBuild | None = None,
+                      trace_z_fallback: float = 0.8) -> dict[int, float]:
+    """Per-copper-layer z (mm) for the FDTD structure (audit §23).
+
+    Convention (matches the verified demo pattern and the port-probe
+    geometry in :meth:`OpenEMSProject.generate_script`): ``z = 0`` is
+    the BOTTOM copper plane and z increases UPWARD — top-layer traces
+    sit on top of the dielectric stack with air above them, the
+    reference ground goes on the bottom layer, and the ports probe
+    from the trace plane down toward the ground.
+
+    ``board.copper_layers`` is top→bottom (ascending layer id) and
+    ``stackup.layers`` (from :func:`build_stackup`) enumerates the
+    dielectric gaps in the same top→bottom order, so the copper layer
+    at top→bottom position k has ``sum(thicknesses[k:])`` of
+    dielectric below it.  Without a (complete) stackup every layer
+    but the bottom one — which stays at z = 0 as the reference — is
+    placed at ``trace_z_fallback``.
+    """
+    coppers = board.copper_layers  # top→bottom
+    if not coppers:
+        return {}
+    ds = [d.thickness_mm for d in (stackup.layers if stackup else [])]
+    n = len(coppers)
+    z: dict[int, float] = {}
+    for k, cl in enumerate(coppers):
+        if n > 1 and len(ds) >= n - 1:
+            z[cl.id] = float(sum(ds[k:k + n - 1]))
+        else:
+            z[cl.id] = 0.0 if k == n - 1 else trace_z_fallback
+    return z
+
+
 class OpenEMSProject:
     def __init__(self, config: OpenEMSConfig | None = None):
         self._config = config or OpenEMSConfig()
@@ -367,8 +400,11 @@ class OpenEMSProject:
         base_z_spacing = z_mesh_top / (n_base_z - 1) if n_base_z > 1 else z_mesh_top
         plane_zs = {t.z_mm for t in self._traces}
         if self._stackup and self._stackup.layers:
+            # z is measured UP from the bottom plane while the dielectric
+            # list runs top→bottom — accumulate the interface depths from
+            # the bottom up so every mesh line sits at its physical depth.
             z_cum = 0.0
-            for d in self._stackup.layers:
+            for d in reversed(self._stackup.layers):
                 z_cum += d.thickness_mm
                 plane_zs.add(z_cum)
         extra_z = [round(float(p), 6) for p in sorted(plane_zs)
@@ -400,8 +436,13 @@ class OpenEMSProject:
         _w('')
         _w('# ----- Substrate volume -----')
         if stackup and stackup.layers:
+            # Boxes stack UP from z=0 (the bottom plane); the dielectric
+            # list runs top→bottom, so material i (layers[i], ε of the
+            # gap above copper i) is placed at the reversed position —
+            # each ε stays with its physical depth (audit §23).
             z_pos = 0.0
-            for i, d in enumerate(stackup.layers):
+            for i in reversed(range(len(stackup.layers))):
+                d = stackup.layers[i]
                 z_top = z_pos + d.thickness_mm
                 _w(f'substrate_{i}.AddBox('
                    f'start=({x_min - pad:.2f}, {y_min - pad:.2f}, {z_pos:.4f}), '

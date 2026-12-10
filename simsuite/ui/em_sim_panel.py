@@ -28,7 +28,7 @@ from simsuite.app.field_calculator import (
 )
 from simsuite.core.board import BoardData
 from simsuite.em.field_visualizer_3d import find_field_dump
-from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
+from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject, build_layer_z_map
 from simsuite.si.stackup import build_stackup
 from simsuite.si.touchstone import parse_touchstone
 from simsuite.si.trace_extractor import TraceExtractor
@@ -529,21 +529,18 @@ class EMSimulationPanel(wx.Panel):
         bounds = self._board.board_bounds_mm()
         project.set_board_bounds(*bounds)
 
-        # Layer mapping — use first copper layer at substrate top
-        layer_to_z: dict[int, float] = {}
-        if stackup.layers:
-            z = 0.0
-            for d in stackup.layers:
-                z += d.thickness_mm
-            for cl in self._board.copper_layers:
-                layer_to_z[cl.id] = z
-        else:
-            for cl in self._board.copper_layers:
-                layer_to_z[cl.id] = sub_h
+        # Layer mapping (audit §23): z=0 at the BOTTOM copper plane,
+        # increasing upward — traces at their own layer's depth, and the
+        # reference ground on the bottom layer at z=0.  The old code
+        # mapped every layer to the total stack height and took the TOP
+        # layer as ground, putting traces and GND coplanar.
+        layer_to_z = build_layer_z_map(self._board, stackup,
+                                       trace_z_fallback=sub_h)
 
-        # Add ground plane on first copper layer
+        # Add ground plane on the BOTTOM copper layer (z=0)
         if self._board.copper_layers:
-            project.add_ground_plane(self._board.copper_layers[0].id, layer_to_z)
+            project.add_ground_plane(self._board.copper_layers[-1].id,
+                                     layer_to_z)
 
         for net_name in self._selected_nets:
             net = self._extractor.get_net(net_name)

@@ -883,6 +883,92 @@ PML_16 converged cleanly.
 2 deselected (-m "not slow", repo .venv); scoped ruff clean (uvx);
 wx smoke not re-run (no UI/runtime-plugin change this iteration).
 
+## 23. openEMS panel layer→z mapping — traces and GND coplanar, port probes referenced empty space → FIXED (2026-12-10)
+
+Found in iteration #14 while tracing the panels' openEMS path ahead of
+a real run. All three panel call sites (SI panel run + export path, EM
+panel) built the layer→z map as `z = sum(ALL dielectric thicknesses)`
+for *every* copper layer and took the reference ground from
+`copper_layers[0]` — the *top* layer (the list runs top→bottom).
+Traces and the GND plane therefore landed **coplanar** at the bottom
+of the stack, and the port voltage probe (which spans the trace plane
+down to the ground plane) referenced empty space below a ground plane
+that was not there — a degenerate FDTD structure. The panel path had
+zero test coverage: every existing test passes an explicit
+single-layer map (`{3: 0.0}`), so the suite could never catch it.
+
+**Fix:** one shared helper `build_layer_z_map(board, stackup,
+trace_z_fallback)` in `openems_bridge.py` — z = 0 at the BOTTOM copper
+plane, increasing upward (the convention the verified demo pattern and
+the port-probe geometry already assume). Each copper layer gets the
+dielectric depth below it (`sum(thicknesses[k:])`); an incomplete
+stackup falls back to bottom = 0.0 with every other layer at
+`trace_z_fallback`. All three call sites now ground the BOTTOM layer
+(`copper_layers[-1]`) and place traces at their own layer depth.
+`generate_script` stacks the substrate boxes bottom-up (each ε stays
+with its physical depth — the old list-order stacking put the top
+gap's ε at the bottom) and accumulates the dielectric-interface mesh
+lines bottom-up. Dead `width` variable removed from the SI crosstalk
+loop.
+
+**Verification (three levels):**
+
+1. **Text regressions** — 8 new tests (`TestLayerZMap`): unit z-map
+   depths on an asymmetric 4-layer stack (0.2/1.0/0.5 mm →
+   {top 1.7, mid1 1.5, mid2 0.5, bottom 0.0}), no-stackup and
+   incomplete-stackup fallbacks, empty board; generated-script level:
+   trace @ 1.7 vs GND @ 0.0 (not coplanar), substrate boxes at their
+   physical depths (the 0.5 mm bottom gap is the bottom box),
+   interface mesh lines at physical depths (extra line [1.5] — the old
+   top→bottom accumulation would emit [0.2]), and every port probe
+   spanning trace↔ground. Suite 337 → 345 passed.
+2. **Real-board probe** (headless reproduction: pcbnew + the demo
+   PcbNewBridge adapter + the production TraceExtractor; the in-KiCad
+   panels run the same call sequence): 6 copper layers (F.Cu, In1–In4,
+   B.Cu); +12V = 51 segments split {F.Cu: 46, In1: 5}. Representative
+   1.6 mm stack → zmap {0: 1.6, 1: 1.28, 2: 0.96, 3: 0.64, 4: 0.32,
+   5: 0.0}, GND @ 0.0, trace plane @ 1.6, probes spanning (0.0, 1.6);
+   empty-stackup fallback {0..4: 0.8, 5: 0.0}. Both paths
+   non-degenerate.
+3. **Real openEMS run** (vendor bindings, /usr/bin/python3.14): the
+   fixed geometry executes end-to-end and produces a Touchstone.
+   Coarse configs (res 0.5–1.0, 1.5k–12k steps): |S21| mean
+   0.98–1.00 (MSLPort auto-Z_ref normalisation — the line presents as
+   matched to its own ports), non-degenerate transmission, truncated
+   runs flagged by the §16 detection path. The runs also surfaced the
+   three config findings below.
+
+**Config findings from the real runs (not caused by the z fix — the
+old geometry could not be simulated meaningfully at all):**
+
+- **z-PML budget vs. z-mesh line count.** With the panel-path mesh
+  (tall stackup + coarse res: ~10 z lines over [0, 3.7] mm),
+  `boundary_pml_cells=4` demotes the z faces to PEC ("Not enough
+  lines in direction: 2"); budget 2 fits. Same rule class as §16/§22
+  (PML budget ≤ mesh-line count per direction), now quantified for
+  the multi-layer panel path. The panel default (PML_8) deserves the
+  same check on a default-settings run (follow-up).
+- **Timestep cap scaling, confirmed again.** 1500 steps truncated at
+  res 1.0 — the z base cells (0.425 mm) set dt, not the 1 mm x/y
+  cells; 6000 converged at res 0.5. The truncation warning fired
+  correctly in both cases.
+- **|S21| can exceed 1 by ~0.6 % on a coarse "converged" run**
+  (z-PEC demotion + 0.5 mm cells on a 0.3 mm trace) — consistent with
+  the §16 verdict: coarse-mesh FDTD S-parameters are for relative
+  comparison, not absolute passivity claims.
+
+**Remaining limitation (unchanged, §19):** `add_microstrip_trace`
+still meshes a whole net at its FIRST segment's layer z — the z-map
+fix puts that plane at the correct depth, but a multi-layer net
+(+12V: 46 segments F.Cu, 5 In1) still draws all boxes at one depth.
+Per-layer grouping was rejected earlier (port/trace naming ripple);
+the XY copper geometry is exact regardless.
+
+**State.** Suite **345 passed**, 1 skipped, 2 deselected (-m "not
+slow", repo .venv); scoped ruff clean. openEMS binary confirmed at
+`~/.local/openems/bin/openEMS` (lowercase — earlier probes looking
+for `OpenEMS` missed it) plus the vendor bundle in-tree.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note

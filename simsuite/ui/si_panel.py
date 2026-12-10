@@ -7,7 +7,7 @@ import wx
 
 from simsuite.core.board import BoardData
 from simsuite.si.crosstalk import CrosstalkAnalyzer
-from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject, SimulationResult
+from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject, SimulationResult, build_layer_z_map
 from simsuite.si.s_param import SParamAnalyzer
 from simsuite.si.stackup import build_stackup
 from simsuite.si.trace_extractor import TraceExtractor
@@ -164,13 +164,11 @@ class SIPanel(wx.Panel):
         )
         stackup = build_stackup(self._board) if self._board else None
         sub_h = stackup.layers[0].thickness_mm if stackup and stackup.layers else 0.8
-        width = 0.3
         for net_name in nets:
             net = self._extractor.get_net(net_name)
             if not net.segments:
                 continue
             w = net.avg_width_mm or 0.3
-            width = (width + w) / 2
             for other in nets:
                 if other == net_name:
                     continue
@@ -222,20 +220,16 @@ class SIPanel(wx.Panel):
         bounds = self._board.board_bounds_mm()
         project.set_board_bounds(*bounds)
 
-        layer_to_z: dict[int, float] = {}
-        if stackup.layers:
-            z = 0.0
-            for d in stackup.layers:
-                z += d.thickness_mm
-            for cl in self._board.copper_layers:
-                layer_to_z[cl.id] = z
-        else:
-            for cl in self._board.copper_layers:
-                layer_to_z[cl.id] = sub_h
-
-        project.add_ground_plane(
-            self._board.copper_layers[0].id, layer_to_z
-        )
+        # z convention (audit §23): z=0 at the BOTTOM copper plane,
+        # increasing upward; reference ground = bottom copper layer at
+        # z=0, traces at their own layer's depth.  The old code mapped
+        # every layer to the total stack height and took the TOP layer
+        # as ground — traces and GND ended up coplanar and the port
+        # probes referenced empty space.
+        layer_to_z = build_layer_z_map(self._board, stackup,
+                                       trace_z_fallback=sub_h)
+        ground_layer = self._board.copper_layers[-1]
+        project.add_ground_plane(ground_layer.id, layer_to_z)
 
         for net_name in nets:
             net = self._extractor.get_net(net_name)
@@ -358,18 +352,12 @@ class SIPanel(wx.Panel):
         bounds = self._board.board_bounds_mm()
         project.set_board_bounds(*bounds)
 
-        layer_to_z: dict[int, float] = {}
-        if stackup.layers:
-            z = 0.0
-            for d in stackup.layers:
-                z += d.thickness_mm
-            for cl in self._board.copper_layers:
-                layer_to_z[cl.id] = z
-        else:
-            for cl in self._board.copper_layers:
-                layer_to_z[cl.id] = 0.8
-
-        project.add_ground_plane(self._board.copper_layers[0].id, layer_to_z)
+        # Same z convention as _on_run_openems (audit §23): per-layer
+        # depths, bottom copper layer as the z=0 reference ground.
+        layer_to_z = build_layer_z_map(self._board, stackup,
+                                       trace_z_fallback=0.8)
+        ground_layer = self._board.copper_layers[-1]
+        project.add_ground_plane(ground_layer.id, layer_to_z)
         for net_name in nets:
             net = self._extractor.get_net(net_name)
             if net.segments:
