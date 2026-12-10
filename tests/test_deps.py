@@ -41,6 +41,43 @@ class TestImportNames:
         )
 
 
+class TestIncompleteSystemCopy:
+    """Regression: KiCad's python may not see user-site, resolving Fedora's
+    RPM matplotlib (which ships without the wx backends) — board_canvas then
+    died on backend_wxagg while check_deps reported everything fine.  The
+    dotted-name probe must classify the incomplete copy as missing so the
+    first-run installer fetches a complete matplotlib into the deps cache.
+    """
+
+    @staticmethod
+    def _fake_site(tmp_path: Path, with_wxagg: bool) -> Path:
+        site = tmp_path / "site"
+        backends = site / "matplotlib" / "backends"
+        backends.mkdir(parents=True)
+        (site / "matplotlib" / "__init__.py").write_text("")
+        (backends / "__init__.py").write_text("")
+        if with_wxagg:
+            (backends / "backend_wxagg.py").write_text("")
+        return site
+
+    def test_dotted_probe_detects_missing_wxagg(self, tmp_path, monkeypatch):
+        site = self._fake_site(tmp_path, with_wxagg=False)
+        monkeypatch.setattr(sys, "path", [str(site)])
+        probe = deps.import_name("matplotlib")
+        assert deps._module_available(probe) is False
+        # Completing the tree flips the probe — the file check, not luck.
+        (site / "matplotlib" / "backends" / "backend_wxagg.py").write_text("")
+        assert deps._module_available(probe) is True
+
+    def test_dep_available_false_for_rpm_style_matplotlib(self, tmp_path, monkeypatch):
+        site = self._fake_site(tmp_path, with_wxagg=False)
+        monkeypatch.setattr(sys, "path", [str(site)])
+        assert deps._dep_available("matplotlib") is False
+        # A complete copy passes the presence half.
+        (site / "matplotlib" / "backends" / "backend_wxagg.py").write_text("")
+        assert deps._module_available(deps.import_name("matplotlib")) is True
+
+
 # ---------------------------------------------------------------------------
 # deps_dir platform layout
 # ---------------------------------------------------------------------------

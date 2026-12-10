@@ -9,7 +9,18 @@ matplotlib.use('WXAgg')
 import matplotlib.pyplot as plt
 import numpy as np
 import wx
-from matplotlib.backends.backend_wxagg import FigureCanvasWxAgg
+
+try:
+    from matplotlib.backends.backend_wxagg import FigureCanvasWxAgg
+except ModuleNotFoundError as exc:
+    raise ImportError(
+        f"{exc} — the matplotlib this process resolved "
+        f"({matplotlib.__file__}) lacks the wx backend.  Distro RPMs "
+        "(e.g. Fedora's python3-matplotlib) ship without it; SimSuite's "
+        "dependency check installs a complete matplotlib into its cache "
+        "on first run.  If this persists, delete the SimSuite deps cache "
+        "and restart KiCad."
+    ) from exc
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.patches import Polygon as MplPolygon
