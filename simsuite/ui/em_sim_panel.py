@@ -24,6 +24,7 @@ from simsuite.app.field_calculator import (
     compute_b_field_from_current,
 )
 from simsuite.core.board import BoardData
+from simsuite.em.field_visualizer_3d import find_field_dump
 from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
 from simsuite.si.stackup import build_stackup
 from simsuite.si.touchstone import parse_touchstone
@@ -142,15 +143,40 @@ class EMSimulationPanel(wx.Panel):
         self._sparam_canvas = None
         self._field_canvas = None
         self._field_cbar = None
+        self._sparam_page_idx = -1
+        self._field_page_idx = -1
         try:
             from simsuite.ui.widgets.plot_canvas import MplCanvas
             self._sparam_canvas = MplCanvas(self._results_nb, figsize=(6, 4))
+            self._sparam_page_idx = self._results_nb.GetPageCount()
             self._results_nb.AddPage(self._sparam_canvas, "S-Parameters")
             self._field_canvas = MplCanvas(self._results_nb, figsize=(6, 4))
+            self._field_page_idx = self._results_nb.GetPageCount()
             self._results_nb.AddPage(self._field_canvas, "Field Map")
         except ImportError:
             logger.warning(
                 "plot canvas unavailable — S-Parameter/Field viewers disabled")
+
+        # 3D Fields page — VTK isosurfaces + cut-plane heatmaps rendered
+        # offscreen from the FDTD E/H dumps (Efield.h5 / Hfield.h5).
+        self._last_sim_path: str | None = None
+        self._field3d_page_idx = self._results_nb.GetPageCount()
+        p3d = wx.Panel(self._results_nb)
+        s3 = wx.BoxSizer(wx.VERTICAL)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        self._field3d_btn = wx.Button(p3d, label="Render 3D Fields")
+        row.Add(self._field3d_btn, 0, wx.ALL, 4)
+        self._field3d_status = wx.StaticText(
+            p3d, label="Run an FDTD simulation first (needs Efield.h5)")
+        row.Add(self._field3d_status, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
+        s3.Add(row, 0, wx.EXPAND)
+        self._field3d_iso = wx.StaticBitmap(p3d)
+        self._field3d_cut = wx.StaticBitmap(p3d)
+        s3.Add(self._field3d_iso, 1, wx.ALL | wx.EXPAND, 4)
+        s3.Add(self._field3d_cut, 1, wx.ALL | wx.EXPAND, 4)
+        p3d.SetSizer(s3)
+        self._results_nb.AddPage(p3d, "3D Fields")
+        self._field3d_btn.Bind(wx.EVT_BUTTON, self._on_render_3d_fields)
 
         right_sizer.Add(self._results_nb, 1, wx.ALL | wx.EXPAND, 4)
         right.SetSizer(right_sizer)
@@ -352,7 +378,7 @@ class EMSimulationPanel(wx.Panel):
         ax.grid(True, alpha=0.3)
         ax.legend(loc="best", fontsize=8)
         self._sparam_canvas.draw()
-        self._results_nb.SetSelection(2)
+        self._results_nb.SetSelection(self._sparam_page_idx)
         self._log(
             f"  Plotted {len(ts.pair_labels())} S-params "
             f"({ts.n_ports}-port, {len(ts.freq_hz)} points).\n")
@@ -394,7 +420,7 @@ class EMSimulationPanel(wx.Panel):
         ax.set_title(f"B-field @ z = {z_eval_mm:.1f} mm — {net_name}")
         ax.legend(loc="best", fontsize=8)
         self._field_canvas.draw()
-        self._results_nb.SetSelection(3)
+        self._results_nb.SetSelection(self._field_page_idx)
         self._log(
             f"  Field map: |B| max ≈ {float(np.max(B)):.3f} mT "
             f"at z = {z_eval_mm:.1f} mm.\n")
@@ -480,16 +506,81 @@ class EMSimulationPanel(wx.Panel):
         sim_path = '/tmp/simsuite_openems_em'
         result = project.run(sim_path=sim_path, timeout=900)
         self._plugin._si_sim_path = sim_path
+        self._last_sim_path = sim_path
 
         if result.success:
             wx.CallAfter(self._log, "  Simulation completed.\n")
             if result.touchstone_path:
                 wx.CallAfter(self._log, f"  Touchstone: {result.touchstone_path}\n")
                 wx.CallAfter(self._plot_sparams, result.touchstone_path)
+            if find_field_dump([Path(sim_path)]):
+                wx.CallAfter(self._log,
+                    "  E/H field dumps written — '3D Fields' tab → Render.\n")
+                wx.CallAfter(self._field3d_status.SetLabel,
+                    "E/H dumps ready — click Render 3D Fields")
         else:
             wx.CallAfter(self._log, "  Simulation failed.\n")
             if result.stderr:
                 wx.CallAfter(self._log, result.stderr[-1000:] + "\n")
+
+    # ── 3D field viewer (VTK isosurfaces + cut planes from FDTD dumps) ──
+
+    def _field3d_search_dirs(self) -> list[Path]:
+        dirs: list[Path] = []
+        for cand in (self._last_sim_path, "/tmp/simsuite_openems_em"):
+            if cand:
+                p = Path(cand)
+                if p not in dirs:
+                    dirs.append(p)
+        return dirs
+
+    def _on_render_3d_fields(self, event):
+        h5 = find_field_dump(self._field3d_search_dirs())
+        if h5 is None:
+            self._field3d_status.SetLabel(
+                "No E/H dump found — run an FDTD simulation first")
+            self._log("  No E/H field dump found — run an FDTD "
+                      "simulation first.\n")
+            return
+        self._field3d_btn.Disable()
+        self._field3d_status.SetLabel(
+            f"Rendering 3D fields from {Path(h5).name}…")
+        out_dir = Path(
+            self._last_sim_path or "/tmp/simsuite_openems_em") / "simsuite_3d"
+
+        def work():
+            try:
+                from simsuite.em.field_visualizer_3d import (
+                    load_peak_snapshot,
+                    render_cut_plane,
+                    render_isosurfaces,
+                )
+                out_dir.mkdir(parents=True, exist_ok=True)
+                fd, peak = load_peak_snapshot(h5, stride=4)
+                iso = render_isosurfaces(
+                    fd, out_dir / "e_iso.png", size=(1200, 900),
+                    title=f"|E| peak {peak:.3g}", unit="V/m")
+                cut = render_cut_plane(fd, out_dir / "e_cut.png")
+                wx.CallAfter(self._show_3d_renders, iso, cut, peak)
+            except Exception as e:
+                wx.CallAfter(self._field3d_render_failed, e)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_3d_renders(self, iso, cut, peak: float):
+        for ctrl, path in ((self._field3d_iso, iso), (self._field3d_cut, cut)):
+            if ctrl is not None and Path(path).exists():
+                ctrl.SetBitmap(wx.Bitmap(str(path)))
+        self._field3d_status.SetLabel(
+            f"Peak |E| {peak:.3g} — isosurfaces (top) + cut plane (bottom)")
+        self._field3d_btn.Enable()
+        self._results_nb.SetSelection(self._field3d_page_idx)
+        self._log(f"  3D fields rendered (peak |E| {peak:.3g}).\n")
+
+    def _field3d_render_failed(self, exc):
+        self._field3d_status.SetLabel(f"Render failed: {exc}")
+        self._field3d_btn.Enable()
+        self._log(f"  3D render failed: {exc!r}\n")
 
     # ── 3D Field Solver ──
 

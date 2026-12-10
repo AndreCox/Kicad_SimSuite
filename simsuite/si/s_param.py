@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 try:
     import skrf as rf
@@ -31,6 +34,45 @@ class EyeResult:
     eye_height_v: float = 0.0
     eye_width_ns: float = 0.0
     jitter_rms_ps: float = 0.0
+
+
+def _s11_to_tdr(
+    f_hz: np.ndarray,
+    s11: np.ndarray,
+    t_rise_ns: float = 0.05,
+    z_ref: float = 50.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Band-limited TDR: convert S11(f) to ``(time_ns, impedance_ohms)``.
+
+    Extrapolates to DC (zero-order hold), applies a Gaussian low-pass
+    window scaled from the rise time (``f_c ≈ 0.35 / t_rise``), takes the
+    IFFT to get the impulse response, integrates to a step response and
+    converts via ``Z = Z0 (1 + Γ) / (1 − Γ)``.  Pure numpy — scikit-rf
+    removed its TDR measurement helpers in the 1.x series.
+    """
+    f = np.asarray(f_hz, dtype=float)
+    s = np.asarray(s11, dtype=complex)
+    if f.size < 8:
+        raise ValueError("need at least 8 frequency points for TDR")
+    df = float(np.median(np.diff(f)))
+    if df <= 0:
+        raise ValueError("frequency vector must be increasing")
+    # Uniform grid including DC.
+    n = round(float(f[-1] / df)) + 1
+    f_full = np.arange(n) * df
+    idx = np.clip(np.round(f / df).astype(int), 0, n - 1)
+    s_full = np.empty(n, dtype=complex)
+    s_full[:] = s[0]  # DC extrapolation
+    s_full[idx] = s
+    f_c = 0.35 / max(t_rise_ns * 1e-9, 1e-12)
+    window = np.exp(-0.5 * (f_full / f_c) ** 2)
+    impulse = np.fft.ifft(s_full * window).real
+    step = np.cumsum(impulse)
+    gamma = np.clip(step, -0.99, 0.99)
+    z = z_ref * (1.0 + gamma) / (1.0 - gamma)
+    dt_ns = 1e9 / (n * df)
+    time_ns = np.arange(n) * dt_ns
+    return time_ns, z
 
 
 class SParamAnalyzer:
@@ -157,11 +199,13 @@ class SParamAnalyzer:
         if self._network is None:
             return None
         try:
-            tdr = self._network.s11_tdr(t_rise_ns * 1e-9)
-            time_ns = tdr[0] * 1e9
-            imp = tdr[1]
+            s11 = self._network.s[:, 0, 0]
+            f = np.asarray(self._network.frequency.f, dtype=float)
+            time_ns, imp = _s11_to_tdr(
+                f, s11, t_rise_ns=t_rise_ns, z_ref=z_ref)
             return TDRResult(time_ns=time_ns, impedance_ohms=imp)
-        except Exception:
+        except Exception as e:
+            logger.debug("TDR computation failed: %r", e)
             return None
 
     def compute_eye(self, bitrate_gbps: float = 10.0, n_bits: int = 1000,

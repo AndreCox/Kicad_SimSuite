@@ -18,6 +18,7 @@ for them unless rendering is requested.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,6 +48,22 @@ class ContextBox:
 
 def _peak_magnitude(fd: FieldData) -> float:
     return float(np.max(fd.magnitude))
+
+
+def find_field_dump(sim_dirs: Sequence[Path | str]) -> str | None:
+    """Locate an openEMS E/H field dump under the given sim directories.
+
+    Checks ``<dir>/run_msl/Efield.h5`` (the standard openEMS run layout),
+    then ``<dir>/Efield.h5``, preferring E over H fields.
+    """
+    for base in sim_dirs:
+        base = Path(base)
+        for sub in (base / 'run_msl', base):
+            for name in ('Efield.h5', 'Hfield.h5'):
+                p = sub / name
+                if p.exists():
+                    return str(p)
+    return None
 
 
 def load_peak_snapshot(
