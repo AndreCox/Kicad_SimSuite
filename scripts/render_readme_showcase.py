@@ -14,9 +14,9 @@ figures from ``render_validation_images.py`` / the demo scripts):
                                  dominant copper layer of the PDB Vout bus
 
 All plots use real simulation/analysis data — no synthetic traces.  The
-eye diagram from ``SParamAnalyzer.compute_eye`` is deliberately NOT
-plotted: it is a PRBS overlay without S-parameter convolution and would
-overclaim what the solver produced.
+eye diagram from ``SParamAnalyzer.compute_eye`` (PRBS ⊛ S21 convolution)
+is not plotted here: the 1 GHz demo sweep cannot resolve a multi-Gbps
+eye, and a band-starved figure would misrepresent the analysis.
 
 Usage:
     python3 scripts/render_readme_showcase.py [--figs all|gif,gifcand,...]

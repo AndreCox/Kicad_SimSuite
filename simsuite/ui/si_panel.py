@@ -418,9 +418,13 @@ class SIPanel(wx.Panel):
             eye = self._sparam.compute_eye()
             if eye is not None:
                 self._eye_panel.plot(eye.time_ns, eye.voltage)
+                fg = self._sparam.freqs_ghz
+                band = f'{fg[-1]:.1f} GHz' if len(fg) else 'n/a'
                 self._log.AppendText(
-                    f'  Eye (estimated): height={eye.eye_height_v:.3f}V, '
-                    f'width={eye.eye_width_ns:.2f}ns\n'
+                    f'  Eye @10 Gbps (PRBS ⊛ S21, sweep ≤ {band}): '
+                    f'height={eye.eye_height_v:.3f} V, '
+                    f'width={eye.eye_width_ns:.3f} ns, '
+                    f'jitter={eye.jitter_rms_ps:.1f} ps RMS\n'
                 )
 
         except Exception as e:
@@ -498,9 +502,10 @@ class _EyePanel(wx.Panel):
     def plot(self, time_ns, voltage):
         ax = self._canvas._axes
         ax.clear()
-        ax.plot(time_ns, voltage, color='blue', alpha=0.6)
-        ax.set_xlabel('Time (ns)')
+        # NaN-separated input: one trace per bit — the classic eye.
+        ax.plot(time_ns, voltage, color='tab:blue', lw=0.5, alpha=0.25)
+        ax.set_xlabel('Time within unit interval (ns)')
         ax.set_ylabel('Voltage (V)')
-        ax.set_title('Eye Diagram')
+        ax.set_title('Eye Diagram — PRBS ⊛ S21')
         ax.grid(True)
         self._canvas.draw()

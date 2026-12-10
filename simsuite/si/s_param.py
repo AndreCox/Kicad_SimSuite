@@ -36,24 +36,22 @@ class EyeResult:
     jitter_rms_ps: float = 0.0
 
 
-def _s11_to_tdr(
+def _band_limited_impulse(
     f_hz: np.ndarray,
-    s11: np.ndarray,
+    s: np.ndarray,
     t_rise_ns: float = 0.05,
-    z_ref: float = 50.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Band-limited TDR: convert S11(f) to ``(time_ns, impedance_ohms)``.
+    """Band-limited impulse response of ``s(f)`` — ``(time_ns, impulse)``.
 
-    Extrapolates to DC (zero-order hold), applies a Gaussian low-pass
-    window scaled from the rise time (``f_c ≈ 0.35 / t_rise``), takes the
-    IFFT to get the impulse response, integrates to a step response and
-    converts via ``Z = Z0 (1 + Γ) / (1 − Γ)``.  Pure numpy — scikit-rf
-    removed its TDR measurement helpers in the 1.x series.
+    Uniform frequency grid including DC (zero-order-hold extrapolation),
+    Gaussian low-pass window scaled from the rise time
+    (``f_c ≈ 0.35 / t_rise``), IFFT.  Pure numpy — scikit-rf removed its
+    TDR measurement helpers in the 1.x series.
     """
     f = np.asarray(f_hz, dtype=float)
-    s = np.asarray(s11, dtype=complex)
+    s = np.asarray(s, dtype=complex)
     if f.size < 8:
-        raise ValueError("need at least 8 frequency points for TDR")
+        raise ValueError("need at least 8 frequency points")
     df = float(np.median(np.diff(f)))
     if df <= 0:
         raise ValueError("frequency vector must be increasing")
@@ -67,12 +65,176 @@ def _s11_to_tdr(
     f_c = 0.35 / max(t_rise_ns * 1e-9, 1e-12)
     window = np.exp(-0.5 * (f_full / f_c) ** 2)
     impulse = np.fft.ifft(s_full * window).real
+    dt_ns = 1e9 / (n * df)
+    time_ns = np.arange(n) * dt_ns
+    return time_ns, impulse
+
+
+def _s11_to_tdr(
+    f_hz: np.ndarray,
+    s11: np.ndarray,
+    t_rise_ns: float = 0.05,
+    z_ref: float = 50.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Band-limited TDR: convert S11(f) to ``(time_ns, impedance_ohms)``.
+
+    Takes the band-limited impulse response (see ``_band_limited_impulse``),
+    integrates it to a step response and converts via
+    ``Z = Z0 (1 + Γ) / (1 − Γ)``.
+    """
+    time_ns, impulse = _band_limited_impulse(f_hz, s11, t_rise_ns=t_rise_ns)
     step = np.cumsum(impulse)
     gamma = np.clip(step, -0.99, 0.99)
     z = z_ref * (1.0 + gamma) / (1.0 - gamma)
-    dt_ns = 1e9 / (n * df)
-    time_ns = np.arange(n) * dt_ns
     return time_ns, z
+
+
+def _prbs_eye(
+    f_hz: np.ndarray,
+    s21: np.ndarray,
+    bitrate_gbps: float = 10.0,
+    n_bits: int = 300,
+    amplitude_v: float = 1.0,
+    samples_per_ui: int = 128,
+    seed: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Eye diagram: NRZ PRBS convolved with the channel transfer S21(f).
+
+    Method
+    ------
+    * Upsample a seeded PRBS to ``samples_per_ui`` samples per unit
+      interval (UI = 1/bitrate).
+    * Multiply its zero-padded spectrum by S21 interpolated onto the
+      same grid.  Below the sweep start S21 is held at its first sample
+      (DC extrapolation, as in the TDR path); above the sweep end it is
+      set to zero — the data carries no information there and
+      fabricating bandwidth would overclaim the eye.  A raised-cosine
+      taper over the top 10 % of the band softens the truncation.
+    * IFFT → received waveform; discard the turn-on transient; segment
+      into UIs; overlay all segments (the classic eye).  The returned
+      arrays are NaN-separated per segment for line plotting.
+
+    Metrics are measured from the overlay itself, self-aligned by the
+    *received* mid-UI polarity (a channel delay cannot desynchronise
+    the reference):
+      * eye height — 5th/95th-percentile opening of the two polarity
+        clusters at the decision phase;
+      * eye width — contiguous phase window around the decision phase
+        where that opening is ≥ 50 % of its peak;
+      * jitter RMS — std-dev of mid-level crossing times at the bit
+        boundaries (invariant to a constant channel delay).
+
+    Resolution note: a sweep of bandwidth B implies impulse-response
+    structure on ~1/B timescales; an eye is only meaningful when the UI
+    is several times 1/B.  A band-starved sweep honestly reports a
+    small/closed eye.
+
+    Raises ``ValueError`` on degenerate input.
+    """
+    f = np.asarray(f_hz, dtype=float)
+    s21 = np.asarray(s21, dtype=complex)
+    if f.ndim != 1 or f.size < 8 or s21.shape != f.shape:
+        raise ValueError("need >= 8 frequency points; f and S21 must be "
+                         "1-D and equal length")
+    df = float(np.median(np.diff(f)))
+    if df <= 0:
+        raise ValueError("frequency vector must be increasing")
+    if samples_per_ui < 8:
+        raise ValueError("samples_per_ui must be >= 8")
+    if n_bits < 16:
+        raise ValueError("n_bits must be >= 16")
+
+    ui_ns = 1.0 / bitrate_gbps
+    dt_ns = ui_ns / samples_per_ui
+    dt_s = dt_ns * 1e-9
+
+    rng = np.random.default_rng(seed)
+    bits = rng.integers(0, 2, n_bits) * 2.0 - 1.0  # NRZ ±1
+    tx = np.repeat(bits, samples_per_ui) * amplitude_v
+    n_fft = 2 * len(tx)  # zero-padding: no circular wrap-around
+    f_fft = np.fft.rfftfreq(n_fft, d=dt_s)
+
+    # S21 on the transmit grid: DC hold below the sweep, zero above.
+    f_clamped = np.minimum(f_fft, f[-1])
+    spec_ch = (np.interp(f_clamped, f, s21.real)
+               + 1j * np.interp(f_clamped, f, s21.imag))
+    spec_ch[f_fft > f[-1]] = 0.0
+    # Raised-cosine taper over the top 10 % of the swept band.
+    f_taper = 0.9 * f[-1]
+    edge = f_fft > f_taper
+    if np.any(edge):
+        frac = ((f_fft[edge] - f_taper)
+                / max(f[-1] - f_taper, 1e-30))
+        spec_ch[edge] *= 0.5 * (1.0 + np.cos(np.pi * np.clip(frac, 0.0, 1.0)))
+
+    y = np.fft.irfft(np.fft.rfft(tx, n_fft) * spec_ch, n_fft)
+
+    skip_bits = max(2, n_bits // 10)  # turn-on transient
+    n_seg = n_bits - skip_bits
+    segs = y[skip_bits * samples_per_ui:
+             (skip_bits + n_seg) * samples_per_ui].reshape(
+                 n_seg, samples_per_ui)
+
+    centers = segs[:, samples_per_ui // 2]
+    hi_mask = centers > 0.0
+    lo_mask = ~hi_mask
+    n_hi, n_lo = int(hi_mask.sum()), int(lo_mask.sum())
+
+    eye_h = eye_w = 0.0
+    if n_hi >= 2 and n_lo >= 2:
+        eye_h = max(0.0, float(np.percentile(centers[hi_mask], 5)
+                               - np.percentile(centers[lo_mask], 95)))
+        open_p = (np.percentile(segs[hi_mask], 5, axis=0)
+                  - np.percentile(segs[lo_mask], 95, axis=0))
+        i_pk = int(np.argmax(open_p))
+        peak = float(open_p[i_pk])
+        if peak > 0.0:
+            thr = 0.5 * peak
+            i0 = i_pk
+            while i0 > 0 and open_p[i0 - 1] >= thr:
+                i0 -= 1
+            i1 = i_pk
+            while i1 < samples_per_ui - 1 and open_p[i1 + 1] >= thr:
+                i1 += 1
+            eye_w = (i1 - i0 + 1) * dt_ns
+
+    # Jitter: mid-level crossings near each interior bit boundary.
+    jitter_ps = 0.0
+    if n_hi >= 2 and n_lo >= 2:
+        mid = 0.5 * (float(np.mean(centers[hi_mask]))
+                     + float(np.mean(centers[lo_mask])))
+        d = segs.ravel() - mid
+        half = samples_per_ui // 2
+        cross_ns, ideal_ns = [], []
+        for k in range(1, n_seg):
+            b = k * samples_per_ui
+            w = d[b - half: b + half]
+            if w.size < 2:
+                continue
+            flips = np.nonzero(np.diff(np.sign(w)))[0]
+            if flips.size == 0:
+                continue
+            i0 = int(flips[0])
+            w0, w1 = float(w[i0]), float(w[i0 + 1])
+            frac_cross = w0 / (w0 - w1) if w0 != w1 else 0.0
+            cross_ns.append((b - half + i0 + frac_cross) * dt_ns)
+            ideal_ns.append(b * dt_ns)
+        if len(cross_ns) >= 3:
+            jitter_ps = float(np.std(np.asarray(cross_ns)
+                                     - np.asarray(ideal_ns)) * 1e3)
+
+    # NaN-separated overlay for line plotting.
+    t_ui = np.linspace(0.0, ui_ns, samples_per_ui, endpoint=False)
+    pad_t = np.empty((n_seg, samples_per_ui + 1))
+    pad_t[:, :samples_per_ui] = t_ui
+    pad_t[:, samples_per_ui] = np.nan
+    pad_v = np.empty((n_seg, samples_per_ui + 1))
+    pad_v[:, :samples_per_ui] = segs
+    pad_v[:, samples_per_ui] = np.nan
+
+    metrics = {'eye_height_v': eye_h, 'eye_width_ns': eye_w,
+               'jitter_rms_ps': jitter_ps}
+    return pad_t.ravel(), pad_v.ravel(), metrics
 
 
 class SParamAnalyzer:
@@ -208,36 +370,31 @@ class SParamAnalyzer:
             logger.debug("TDR computation failed: %r", e)
             return None
 
-    def compute_eye(self, bitrate_gbps: float = 10.0, n_bits: int = 1000,
-                    amplitude_v: float = 1.0) -> EyeResult | None:
-        if self._network is None:
+    def compute_eye(self, bitrate_gbps: float = 10.0, n_bits: int = 300,
+                    amplitude_v: float = 1.0, samples_per_ui: int = 128,
+                    seed: int | None = None) -> EyeResult | None:
+        """Eye diagram of the S21 transmission response (PRBS ⊛ channel).
+
+        Needs a ≥ 2-port network (a transmission path to analyse).
+        Returns ``None`` when no network is loaded or the transform
+        fails — the reason is logged at debug level, never swallowed.
+        """
+        if self._network is None or self._network.nports < 2:
             return None
         try:
-            data = np.random.randint(0, 2, n_bits) * 2 - 1
-            ui_ns = 1.0 / bitrate_gbps
-            t_ns = np.linspace(0, n_bits * ui_ns, n_bits * 100)
-            pulse = np.zeros_like(t_ns)
-            for i, bit in enumerate(data):
-                idx_start = i * 100
-                idx_end = (i + 1) * 100
-                pulse[idx_start:idx_end] = bit * amplitude_v
-            dt_ns = t_ns[1] - t_ns[0]
-            pb = np.zeros(len(t_ns))
-            for i in range(1, len(t_ns)):
-                pb[i] = pb[i - 1] + (pulse[i - 1] + pulse[i]) / 2 * dt_ns
-            eye_t = np.tile(np.linspace(0, ui_ns, 200), n_bits - 1)
-            eye_v = np.tile(pb[:200], n_bits - 1)
-            thresh = np.percentile(eye_v, [5, 95])
-            eye_h = thresh[1] - thresh[0]
+            f = np.asarray(self._network.frequency.f, dtype=float)
+            s21 = self._network.s[:, 0, 1]
+            time_ns, voltage, metrics = _prbs_eye(
+                f, s21, bitrate_gbps=bitrate_gbps, n_bits=n_bits,
+                amplitude_v=amplitude_v, samples_per_ui=samples_per_ui,
+                seed=seed)
             return EyeResult(
-                time_ns=eye_t[:5000],
-                voltage=eye_v[:5000],
-                eye_height_v=float(eye_h),
-                # NOTE: eye_width and jitter are rough estimates based on
-                # PRBS overlay without S-parameter convolution. For accurate
-                # results, convolve the PRBS with the S-parameter step response.
-                eye_width_ns=ui_ns * 0.8,
-                jitter_rms_ps=2.0,
+                time_ns=time_ns,
+                voltage=voltage,
+                eye_height_v=metrics['eye_height_v'],
+                eye_width_ns=metrics['eye_width_ns'],
+                jitter_rms_ps=metrics['jitter_rms_ps'],
             )
-        except Exception:
+        except Exception as e:
+            logger.debug("Eye computation failed: %r", e, exc_info=True)
             return None
