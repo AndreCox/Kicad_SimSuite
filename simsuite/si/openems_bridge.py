@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -60,6 +60,7 @@ class SimulationResult:
     stderr: str = ''
     n_ports: int = 0
     truncation_warning: str | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -73,6 +74,7 @@ class SMatrixResult:
     touchstone_path: str | None = None
     stderr: str = ''
     truncation_warning: str | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 def _parse_openems_iterations(stats_path: str) -> int | None:
@@ -110,6 +112,34 @@ def _truncation_warning(sim_path: str, max_timesteps: int) -> str | None:
                 f'Increase max_timesteps (the decay tail grows for finer '
                 f'meshes, it does not shrink).')
     return None
+
+
+# openEMS announces every pathology it hits on stderr (verified against real
+# runs: cap truncation, z-PML silently demoted to PEC, NrTS below 3x the
+# excitation length, over-small timestep). Surface them instead of swallowing.
+_KNOWN_OPENEMS_WARNINGS = (
+    'Max. number of timesteps was reached',
+    'Not enough lines in direction',
+    'smaller than three times the excitation',
+    'timestep seems to be very small',
+    'resetting to PEC',
+)
+
+
+def _scan_openems_warnings(stderr: str | None, limit: int = 6) -> list[str]:
+    """Deduped list of known openEMS warning lines from a run's stderr."""
+    if not stderr:
+        return []
+    seen: list[str] = []
+    for line in stderr.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if any(k in line for k in _KNOWN_OPENEMS_WARNINGS) and line not in seen:
+            seen.append(line)
+            if len(seen) >= limit:
+                break
+    return seen
 
 
 def _probe_python_version(python_bin: str) -> tuple[int, int] | None:
@@ -691,6 +721,7 @@ class OpenEMSProject:
                 n_ports=len(self._ports),
                 truncation_warning=_truncation_warning(
                     str(sp), self._config.max_timesteps),
+                warnings=_scan_openems_warnings(stderr),
             )
         return SimulationResult(
             success=False,
@@ -725,6 +756,7 @@ class OpenEMSProject:
         freq: np.ndarray | None = None
         errors: list[str] = []
         truncations: list[str] = []
+        warnings: list[str] = []
         try:
             for j in range(1, n + 1):
                 port_sim = os.path.join(sim_path, f'_port{j}')
@@ -738,6 +770,10 @@ class OpenEMSProject:
                 warn = _truncation_warning(port_sim, self._config.max_timesteps)
                 if warn:
                     truncations.append(f'port {j}: {warn}')
+                for wline in _scan_openems_warnings(stderr):
+                    tagged = f'port {j}: {wline}'
+                    if tagged not in warnings:
+                        warnings.append(tagged)
                 with np.load(npz) as data:
                     col = np.asarray(data['s_col'])
                     if freq is None:
@@ -774,6 +810,7 @@ class OpenEMSProject:
             result.touchstone_path = ts_path
             if truncations:
                 result.truncation_warning = '; '.join(truncations)
+            result.warnings = warnings
             return result
         except FileNotFoundError:
             result.stderr = f'Python interpreter not found: {python_bin}'

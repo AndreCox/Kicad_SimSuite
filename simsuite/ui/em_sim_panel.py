@@ -528,6 +528,8 @@ class EMSimulationPanel(wx.Panel):
             if result.truncation_warning:
                 wx.CallAfter(self._log,
                     f"  WARNING: {result.truncation_warning}\n")
+            for wline in (result.warnings or []):
+                wx.CallAfter(self._log, f"  NOTE (openEMS): {wline}\n")
             if result.touchstone_path:
                 wx.CallAfter(self._log, f"  Touchstone: {result.touchstone_path}\n")
                 wx.CallAfter(self._plot_sparams, result.touchstone_path)
