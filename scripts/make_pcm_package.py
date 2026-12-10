@@ -191,10 +191,20 @@ def main() -> None:
     try:
         # ── metadata.json ───────────────────────────────────────────────────
         metadata = json.loads(METADATA_PATH.read_text())
-        # Patch version if overridden
-        if args.version:
-            for v in metadata.get("versions", []):
-                v["version"] = args.version
+        # Always reflect the packaged version in the versions array — the
+        # on-disk metadata can lag pyproject (the v0.4.4–0.4.6 zips shipped
+        # a stale 0.4.3 entry, so PCM/KiCad reported the wrong version).
+        versions = metadata.setdefault("versions", [])
+        if versions:
+            versions[0]["version"] = version
+        else:
+            versions.append({
+                "version": version,
+                "status": "stable",
+                "kicad_version": "9.0",
+                "kicad_version_max": "10.99",
+                "platforms": ["linux"],
+            })
         meta_dest = plugin_root / "metadata.json"
         meta_dest.parent.mkdir(parents=True, exist_ok=True)
         meta_dest.write_text(
@@ -270,7 +280,8 @@ def main() -> None:
                 size_mb = sum(f.stat().st_size for f in vendor_src.rglob("*") if f.is_file()) / 1e6
                 print(f"[packager] Including vendor bundle ({size_mb:.1f} MB) -> plugins/simsuite/vendor/openems")
                 shutil.copytree(str(vendor_src), str(plugin_pkg / "vendor" / "openems"),
-                                dirs_exist_ok=True)
+                                dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             else:
                 print("[packager] WARNING: --include-vendor set but vendor/openems/lib not populated")
 

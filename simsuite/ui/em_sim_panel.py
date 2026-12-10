@@ -162,6 +162,9 @@ class EMSimulationPanel(wx.Panel):
         self._last_sim_path: str | None = None
         self._field3d_page_idx = self._results_nb.GetPageCount()
         p3d = wx.Panel(self._results_nb)
+        self._field3d_page = p3d
+        self._field3d_iso_path: str | None = None
+        self._field3d_cut_path: str | None = None
         s3 = wx.BoxSizer(wx.VERTICAL)
         row = wx.BoxSizer(wx.HORIZONTAL)
         self._field3d_btn = wx.Button(p3d, label="Render 3D Fields")
@@ -177,6 +180,7 @@ class EMSimulationPanel(wx.Panel):
         p3d.SetSizer(s3)
         self._results_nb.AddPage(p3d, "3D Fields")
         self._field3d_btn.Bind(wx.EVT_BUTTON, self._on_render_3d_fields)
+        p3d.Bind(wx.EVT_SIZE, self._on_field3d_resize)
 
         right_sizer.Add(self._results_nb, 1, wx.ALL | wx.EXPAND, 4)
         right.SetSizer(right_sizer)
@@ -567,15 +571,44 @@ class EMSimulationPanel(wx.Panel):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _on_field3d_resize(self, event):
+        event.Skip()
+        self._apply_3d_bitmaps()
+
+    def _apply_3d_bitmaps(self):
+        """Scale the rendered images to fit the page (they clip otherwise)."""
+        if self._field3d_iso_path is None and self._field3d_cut_path is None:
+            return
+        w, h = self._field3d_page.GetClientSize()
+        avail_w = max(50, w - 16)
+        avail_h = max(50, (h - 56) // 2)
+        for ctrl, path in ((self._field3d_iso, self._field3d_iso_path),
+                           (self._field3d_cut, self._field3d_cut_path)):
+            if ctrl is None or path is None or not Path(path).exists():
+                continue
+            # wx.Bitmap.Rescale is a broken legacy shim in wx 4.2.4 —
+            # scale through wx.Image instead.
+            img = wx.Image(str(path))
+            if not img.IsOk():
+                continue
+            bw, bh = img.GetWidth(), img.GetHeight()
+            if bw > avail_w or bh > avail_h:
+                scale = min(avail_w / bw, avail_h / bh)
+                img.Rescale(max(1, int(bw * scale)), max(1, int(bh * scale)))
+            ctrl.SetBitmap(wx.Bitmap(img))
+
     def _show_3d_renders(self, iso, cut, peak: float):
-        for ctrl, path in ((self._field3d_iso, iso), (self._field3d_cut, cut)):
-            if ctrl is not None and Path(path).exists():
-                ctrl.SetBitmap(wx.Bitmap(str(path)))
         self._field3d_status.SetLabel(
             f"Peak |E| {peak:.3g} — isosurfaces (top) + cut plane (bottom)")
         self._field3d_btn.Enable()
         self._results_nb.SetSelection(self._field3d_page_idx)
         self._log(f"  3D fields rendered (peak |E| {peak:.3g}).\n")
+        try:
+            self._field3d_iso_path = str(iso) if Path(iso).exists() else None
+            self._field3d_cut_path = str(cut) if Path(cut).exists() else None
+            self._apply_3d_bitmaps()
+        except Exception as e:
+            logger.warning("3D bitmap display failed: %r", e)
 
     def _field3d_render_failed(self, exc):
         self._field3d_status.SetLabel(f"Render failed: {exc}")
