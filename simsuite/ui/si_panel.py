@@ -317,6 +317,14 @@ class SIPanel(wx.Panel):
         self._btn_run.SetLabel('Run openEMS')
         if result.success:
             self._log.AppendText('Simulation completed.\n')
+            # Structured diagnostics (timestep-cap truncation, PML-budget
+            # clamps, openEMS warnings) — the EM panel has always shown
+            # these; the SI panel used to swallow them on success.
+            if result.truncation_warning:
+                self._log.AppendText(
+                    f'  WARNING: {result.truncation_warning}\n')
+            for wline in (result.warnings or []):
+                self._log.AppendText(f'  NOTE (openEMS): {wline}\n')
             if result.touchstone_path:
                 self._log.AppendText(f'  Touchstone: {result.touchstone_path}\n')
                 self._load_touchstone(result.touchstone_path)
@@ -324,6 +332,11 @@ class SIPanel(wx.Panel):
             self._log.AppendText('openEMS binary not found. Install openEMS or use "Export Script".\n')
         else:
             self._log.AppendText('Simulation failed.\n')
+            if result.truncation_warning:
+                self._log.AppendText(
+                    f'  WARNING: {result.truncation_warning}\n')
+            for wline in (result.warnings or []):
+                self._log.AppendText(f'  NOTE (openEMS): {wline}\n')
             if result.stdout:
                 self._log.AppendText(result.stdout[-2000:] + '\n')
             if result.stderr:

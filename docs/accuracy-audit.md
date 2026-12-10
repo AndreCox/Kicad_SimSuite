@@ -969,6 +969,76 @@ slow", repo .venv); scoped ruff clean. openEMS binary confirmed at
 `~/.local/openems/bin/openEMS` (lowercase — earlier probes looking
 for `OpenEMS` missed it) plus the vendor bundle in-tree.
 
+## 24. PML boundary budget — the default PML_8 silently demoted z to PEC on every realistic panel mesh → FIXED (2026-12-10)
+
+**Bug.** `generate_script` emitted `FDTD.SetBoundaryCond(['PML_8'] * 6)` —
+one budget for all six faces. openEMS's `Operator_Ext_UPML::Create_UPML`
+(upstream `FDTD/extensions/operator_ext_upml.cpp:73`) demotes a whole
+direction to PEC when `(size_lo + 1)·[BC==PML] + (size_hi + 1)·[BC==PML]
+>= GetNumberOfLines(dir)`, and `operator.h:138`'s `GetNumberOfLines`
+counts MESH LINES (the `full` flag is ignored). With PML on both faces at
+budget b that is `2·(b+1) >= n_lines` → demote; the largest honored
+budget is `(n_lines − 3) // 2`. A typical panel stackup at the default
+resolution gives z only ~10 mesh lines (base grid + one interface line +
+air), so PML_8 (and even PML_4) demoted z — the "absorbing" top/bottom
+boundaries were perfect conductors, and nothing in the pipeline said so:
+the demotion warning was never scanned, and `si_panel`'s success branch
+swallowed `result.warnings` entirely (only `em_sim_panel` surfaced them).
+
+**Consequences found while verifying.** (1) The slow e2e fixtures'
+"verified" S-numbers came from a truncated PEC cavity: reproducing their
+exact geometry re-fired the demotion plus the timestep-cap warning, and
+|S11| == |S21| == 0.2484 — equal reflection and transmission, energy
+non-conserved (|S11|²+|S21|² ≈ 0.12). They validated plumbing, not
+physics, and the docstrings implied otherwise. (2) The 4 mm fixture line
+is short enough that both MSLPort feed planes coincide at mid-span
+(`feed_shift = 2·res = 2 mm`), a second fixture pathology. (3) The panel
+default demoted z on every realistic mesh — real users got PEC top/bottom
+with no indication.
+
+**Fix (per-direction budget clamp, sourced not guessed).**
+`generate_script` now counts the mesh lines it emits per direction
+(x/y: `ceil(span/res)+1`; z: base grid + surviving interface lines + air)
+and clamps the requested budget to `(n_lines − 3) // 2` per direction via
+`_pml_budget_for_lines` (floor 1 — below that even PML_1 demotes). The
+panel fixture (x 65 lines, y 53, z 10) now emits
+`['PML_8','PML_8','PML_8','PML_8','PML_3','PML_3']` instead of six
+PML_8s, and records a setup note: *"PML budget for z: requested 8 cells,
+mesh honors 3 (10 z mesh lines — openEMS demotes to PEC when
+2·(budget+1) >= line count)"*. Notes flow through `result.warnings` in
+both `run()` (success AND failure branches) and `run_smatrix()` (once —
+the mesh is identical across per-port runs), and `si_panel`'s
+`_on_sim_complete` now surfaces truncation + openEMS notes on success the
+way `em_sim_panel` already did.
+
+**Verification.** (1) Five text-level regressions (`TestPMLBudgetClamp`):
+helper formula against the upstream criterion ((8,10)→3, (4,9)→3,
+(2,10)→2, (8,65)→8, (8,18)→7, (8,19)→8, (8,4)→1); panel default clamps
+z-only with exactly one note; the slow-e2e fixture geometry clamps z-only
+(9 z lines → PML_3) with one note; a large mesh that fits PML_8
+everywhere emits six PML_8s with no notes; `run()` surfaces the clamp
+note hermetically.
+(2) Real FDTD probes (vendor bindings, `/usr/bin/python3.14`): the slow
+fixture geometry (9 z lines, PML_4 requested) — demotion GONE (z honored
+at 3: 2·4 = 8 < 9), clamp note surfaced; the panel fixture (10 z lines,
+PML_8 requested) — demotion GONE (z honored at 3). (3) Slow smatrix e2e
+still passes; measured reciprocity degraded from 1.1e-9 (z-PEC) to
+7.5e-7 (real PML, truncated) — threshold relaxed to 1e-5 with the reason
+documented in the test.
+
+**Honesty corrections.** The slow-e2e docstrings/comments now state
+plainly that the fixture does not converge within its budget, that
+|S11| == |S21| there is a coincident-feed-plane artifact (values shift
+with boundary config: ~0.26 under z-PEC, ~0.65 under clamped PML —
+never physical), and that a converged fixture (longer line, larger
+NrTS) is queued. Earlier audit language citing those numbers as
+"verified" is superseded by this section.
+
+**State.** Suite **350 passed**, 1 skipped, 2 deselected (-m "not slow",
+repo .venv); scoped ruff clean. openEMS criterion cross-checked against
+four empirical fixtures (10 z lines: PML_8/PML_4 demote, PML_2 honored;
+9 z lines: PML_4 demotes) — formula matches all four.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note

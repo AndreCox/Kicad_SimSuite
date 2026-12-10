@@ -149,6 +149,24 @@ def _scan_openems_warnings(stderr: str | None, limit: int = 6) -> list[str]:
     return seen
 
 
+def _pml_budget_for_lines(requested: int, n_lines: int) -> int:
+    """PML cell budget honored by openEMS for ``n_lines`` mesh lines.
+
+    ``Operator_Ext_UPML::Create_UPML`` (operator_ext_upml.cpp) silently
+    demotes a whole direction to PEC when
+    ``(size_lo + 1) + (size_hi + 1) >= GetNumberOfLines(dir)`` — with
+    PML on both faces at budget ``b`` that is ``2*(b + 1) >= n_lines``
+    (``GetNumberOfLines`` counts MESH LINES, the ``full`` flag is
+    ignored).  The largest honored budget is therefore
+    ``(n_lines - 3) // 2``; the result is clamped to ``requested``
+    (floor 1 — below that even ``PML_1`` demotes).  A thin dielectric
+    stack gives the z direction far fewer lines than x/y, so one budget
+    for all six faces either demotes z (the panel default PML_8 on a
+    typical stackup mesh) or over-absorbs x/y — clamp per direction.
+    """
+    return max(1, min(requested, (n_lines - 3) // 2))
+
+
 def _probe_python_version(python_bin: str) -> tuple[int, int] | None:
     """Best-effort: ask ``python_bin`` for its (major, minor) version.
 
@@ -212,6 +230,11 @@ class OpenEMSProject:
         self._stackup: StackupBuild | None = None
         self._board_bounds: tuple[float, float, float, float] | None = None
         self._substrate_top_z: float = 0.0
+        # Setup-time notes (e.g. PML budget clamped to the mesh line
+        # count) from the most recent generate_script() call; run() and
+        # run_smatrix() surface them alongside the scanned openEMS
+        # warnings so a silently degraded boundary reaches the user.
+        self._setup_warnings: list[str] = []
 
     def set_stackup(self, stackup: StackupBuild, substrate_top_z_mm: float = 0.0):
         self._stackup = stackup
@@ -327,6 +350,7 @@ class OpenEMSProject:
             raise ValueError(
                 f'excite_only={excite_only!r} out of range: project has '
                 f'{len(self._ports)} port(s)')
+        self._setup_warnings = []
         lines: list[str] = []
         _w = lines.append
 
@@ -626,8 +650,42 @@ class OpenEMSProject:
 
         _w('# ----- Excitation & BC -----')
         _w(f'FDTD.SetGaussExcite({cfg.max_freq_ghz / 2}e9, {cfg.max_freq_ghz / 2}e9)')
-        pml = f"['PML_{cfg.boundary_pml_cells}'] * 6"
-        _w(f'FDTD.SetBoundaryCond({pml})')
+        # Per-direction PML budgets, clamped to the mesh line counts:
+        # openEMS silently demotes a whole direction to PEC when
+        # 2*(budget+1) >= mesh lines (operator_ext_upml.cpp Create_UPML),
+        # and a thin dielectric stack gives z far fewer lines than x/y —
+        # one budget for all six faces either demotes z (the old uniform
+        # PML_8 on a typical panel mesh) or over-absorbs x/y.
+        res_s = float(f'{res:.4f}')
+        n_lines_x = max(1, math.ceil(
+            (float(f'{x_max + pad:.4f}') - float(f'{x_min - pad:.4f}'))
+            / res_s)) + 1
+        n_lines_y = max(1, math.ceil(
+            (float(f'{y_max + pad:.4f}') - float(f'{y_min - pad:.4f}'))
+            / res_s)) + 1
+        # z: base grid + surviving interface lines + air-gap lines — the
+        # same counts the emitted script produces (no AddLine duplicates:
+        # extras are filtered off the base grid, air lines start above
+        # z_mesh_top).
+        n_base_z_script = max(5, int(float(f'{z_mesh_top:.3f}') / res_s + 2))
+        n_lines_z = n_base_z_script + len(extra_z) + n_air
+        _req = cfg.boundary_pml_cells
+        budgets: dict[str, int] = {}
+        for _dir_name, _n_lines in (('x', n_lines_x), ('y', n_lines_y),
+                                    ('z', n_lines_z)):
+            _b = _pml_budget_for_lines(_req, _n_lines)
+            budgets[_dir_name] = _b
+            if _b < _req:
+                note = (f'PML budget for {_dir_name}: requested {_req} cells, '
+                        f'mesh honors {_b} ({_n_lines} {_dir_name} mesh lines '
+                        f'-- openEMS demotes to PEC when 2*(budget+1) >= '
+                        f'line count)')
+                if note not in self._setup_warnings:
+                    self._setup_warnings.append(note)
+                _w(f'# NOTE: {note}')
+        bc = ([f'PML_{budgets["x"]}'] * 2 + [f'PML_{budgets["y"]}'] * 2
+              + [f'PML_{budgets["z"]}'] * 2)
+        _w(f'FDTD.SetBoundaryCond({bc!r})')
         _w('')
         _w('# ----- Run -----')
         # dump_statistics writes openEMS_stats.txt (iterations executed,
@@ -786,7 +844,8 @@ class OpenEMSProject:
                 n_ports=len(self._ports),
                 truncation_warning=_truncation_warning(
                     str(sp), self._config.max_timesteps),
-                warnings=_scan_openems_warnings(stderr),
+                warnings=[*self._setup_warnings,
+                          *_scan_openems_warnings(stderr)],
             )
         return SimulationResult(
             success=False,
@@ -800,7 +859,8 @@ class OpenEMSProject:
             # writes openEMS_stats.txt even when the cap is hit.)
             truncation_warning=_truncation_warning(
                 str(sp), self._config.max_timesteps),
-            warnings=_scan_openems_warnings(stderr),
+            warnings=[*self._setup_warnings,
+                      *_scan_openems_warnings(stderr)],
         )
 
     def run_smatrix(self, sim_path: str = '/tmp/simsuite_openems_smatrix',
@@ -867,6 +927,10 @@ class OpenEMSProject:
                     break
                 columns.append(col)
                 result.runs_completed += 1
+            # The mesh (and any PML-budget clamp note) is identical across
+            # the per-port excitation runs — surface it once, untagged.
+            warnings = [n for n in self._setup_warnings if n not in warnings] \
+                + warnings
             if len(columns) != n or freq is None:
                 result.stderr = '\n'.join(errors) or f'only {len(columns)}/{n} columns computed'
                 if truncations:

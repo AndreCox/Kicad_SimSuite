@@ -26,8 +26,8 @@ when the bindings are installed:
 Skip policy: all tests skip cleanly when openEMS bindings are not
 installed (graceful-degradation rule from OVERNIGHT_MISSION.md).
 Exception: the text-level geometry regressions (``TestLayerZMap``,
-``TestUnorderedNetMetalGeometry``) assert on the generated script text
-only and run WITHOUT the bindings.
+``TestUnorderedNetMetalGeometry``, ``TestPMLBudgetClamp``) assert on the
+generated script text only and run WITHOUT the bindings.
 """
 import ast
 import itertools
@@ -42,7 +42,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject, build_layer_z_map
+from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject, _pml_budget_for_lines, build_layer_z_map
 from simsuite.si.stackup import DielectricLayer, StackupBuild
 from simsuite.si.trace_extractor import TraceNet, TraceSegment
 
@@ -479,17 +479,29 @@ class TestOpenEMSSMatrixEndToEndReal(unittest.TestCase):
 
             mags = np.abs(s_matrix)
             # Passivity: a passive structure cannot return more than it is
-            # given at any port (cycle-10 scratch e2e: max|S| ~ 0.26).
+            # given at any port.  NOTE: this coarse fixture does NOT
+            # converge within its 1500-step budget (truncation fires on
+            # both port runs), and its 4 mm line is short enough that
+            # both MSLPort feed planes land at mid-span (feed_shift =
+            # 2*res = 2 mm) — |S11| and |S21| come out identical and
+            # boundary-configuration dependent (~0.26 under the old
+            # z-PEC demotion, ~0.65 with the clamped real PML, §24).
+            # This test validates the script->run->parse->assemble
+            # plumbing, NOT the physics; a converged fixture (longer
+            # line, larger NrTS) is a queued improvement.
             self.assertTrue(np.all(mags <= 1.0 + 1e-6),
                             f'passivity violated: max|S|={mags.max():.6f}')
             # The structure must actually do something (not an all-zero
             # degenerate sweep that would trivially satisfy the checks).
             self.assertGreater(mags[:, 0, 0].mean(), 1e-6,
                                'S11 identically zero — sweep is degenerate')
-            # Reciprocity: S12 == S21 for any passive reciprocal structure
-            # (cycle-10 scratch e2e measured max|S12-S21| = 1.1e-9).
+            # Reciprocity: S12 == S21 for any passive reciprocal
+            # structure.  Threshold 1e-5 (was 1e-6): the truncated
+            # non-converged runs leave ~7.5e-7 of numerical reciprocity
+            # error under the clamped-PML boundary (1.1e-9 under the
+            # old z-PEC) — too little margin for a plumbing check.
             recip = np.abs(s_matrix[:, 0, 1] - s_matrix[:, 1, 0])
-            self.assertLess(recip.max(), 1e-6,
+            self.assertLess(recip.max(), 1e-5,
                             f'reciprocity violated: max|S12-S21|={recip.max():.3e}')
 
             # Combined Touchstone: right name/format, one line per frequency,
@@ -879,6 +891,137 @@ class TestLayerZMap(unittest.TestCase):
         return [(tuple(float(v) for v in m[0:3]),
                  tuple(float(v) for v in m[3:6]))
                 for m in rx.findall(script)]
+
+
+class TestPMLBudgetClamp(unittest.TestCase):
+    """Per-direction PML budget clamping (audit §24).
+
+    openEMS's ``Operator_Ext_UPML::Create_UPML`` silently demotes a
+    whole direction to PEC when ``2*(budget+1) >= mesh-line count``
+    (verified against operator_ext_upml.cpp and three real-run fixtures:
+    10 z-lines demote PML_4 and PML_8, honor PML_2; 9 z-lines demote
+    PML_4).  A thin dielectric stack gives z far fewer lines than x/y,
+    so the uniform ``['PML_N'] * 6`` the bridge used to emit demoted z
+    on every realistic panel mesh — including the panel DEFAULT (PML_8).
+    generate_script now computes the per-direction mesh-line counts it
+    emits and clamps each budget to ``(n_lines - 3) // 2``, recording a
+    setup note that run()/run_smatrix() surface as a warning.
+    """
+
+    class _Copper:
+        def __init__(self, layer_id: int):
+            self.id = layer_id
+
+    # ---- helper unit level ----
+
+    def test_budget_helper_matches_openems_criterion(self):
+        # Keep condition: 2*(b+1) < n_lines  <=>  b <= (n_lines-3)//2.
+        self.assertEqual(_pml_budget_for_lines(8, 10), 3)   # panel z mesh
+        self.assertEqual(_pml_budget_for_lines(4, 9), 3)    # slow e2e z mesh
+        self.assertEqual(_pml_budget_for_lines(2, 10), 2)   # fits unchanged
+        self.assertEqual(_pml_budget_for_lines(8, 65), 8)   # x mesh: fits
+        self.assertEqual(_pml_budget_for_lines(8, 18), 7)   # 2*8 == 18 -> demote
+        self.assertEqual(_pml_budget_for_lines(8, 19), 8)   # 2*9 == 18 < 19
+        self.assertEqual(_pml_budget_for_lines(8, 4), 1)    # floor: even PML_1 demotes
+
+    # ---- generated-script level ----
+
+    @staticmethod
+    def _bc(script):
+        rx = re.compile(r"FDTD\.SetBoundaryCond\(\[(.*?)\]\)")
+        m = rx.search(script)
+        assert m, 'SetBoundaryCond not found'
+        return re.findall(r"'([^']+)'", m.group(1))
+
+    def _panel_project(self, **cfg_kw) -> OpenEMSProject:
+        """The panels' post-§23 call sequence (TestLayerZMap fixture)."""
+        class _B:
+            copper_layers = tuple(TestPMLBudgetClamp._Copper(i)
+                                  for i in range(4))
+        stackup = StackupBuild(layers=[
+            DielectricLayer(thickness_mm=t, er=4.3)
+            for t in (0.2, 1.0, 0.5)])
+        net = TraceNet('TOP', [
+            TraceSegment('TOP', 0, (1.0, 3.0), (10.0, 3.0), 0.3, 4.0),
+        ])
+        project = OpenEMSProject(OpenEMSConfig(**cfg_kw))
+        project.set_stackup(stackup)
+        project.set_board_bounds(0, 0, 12, 6)
+        layer_to_z = build_layer_z_map(_B(), stackup, trace_z_fallback=0.8)
+        project.add_ground_plane(_B().copper_layers[-1].id, layer_to_z)
+        project.add_microstrip_trace(net, layer_to_z)
+        project.add_trace_ports(net, excite_port_at_start=True)
+        return project
+
+    def test_panel_default_clamps_z_only(self):
+        # Panel-path mesh at the DEFAULT res 0.5 / PML_8: x 65 lines,
+        # y 53 lines (both honor 8), z 10 lines (5 base + 1 interface
+        # + 4 air) honor only 3.
+        project = self._panel_project()
+        script = project.generate_script('/tmp/x')
+        self.assertEqual(self._bc(script),
+                         ['PML_8', 'PML_8', 'PML_8', 'PML_8',
+                          'PML_3', 'PML_3'])
+        self.assertEqual(len(project._setup_warnings), 1)
+        self.assertIn('PML budget for z', project._setup_warnings[0])
+        self.assertIn('requested 8', project._setup_warnings[0])
+        self.assertIn('honors 3', project._setup_warnings[0])
+
+    def test_slow_e2e_fixture_clamps_z_only(self):
+        # The slow smoke/smatrix fixture geometry: res 1.0, bounds
+        # (0,0,6,4), single 0.8 mm dielectric -> x 37, y 35, z 9 lines.
+        net = TraceNet('MS', [
+            TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0), 0.3, 0.8),
+        ])
+        project = OpenEMSProject(OpenEMSConfig(
+            fdtd_resolution=1.0, boundary_pml_cells=4))
+        project.set_stackup(
+            StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]))
+        project.set_board_bounds(0, 0, 6, 4)
+        project.add_ground_plane(3, {3: 0.0})
+        project.add_microstrip_trace(net, {3: 0.8})
+        project.add_trace_ports(net, excite_port_at_start=True)
+        script = project.generate_script('/tmp/x')
+        self.assertEqual(self._bc(script),
+                         ['PML_4', 'PML_4', 'PML_4', 'PML_4',
+                          'PML_3', 'PML_3'])
+        self.assertEqual(len(project._setup_warnings), 1)
+        self.assertIn('PML budget for z', project._setup_warnings[0])
+
+    def test_large_mesh_no_clamp_no_note(self):
+        # Big domain + thick stackup: every direction honors the full
+        # requested budget and no setup note is recorded.
+        class _B:
+            copper_layers = tuple(TestPMLBudgetClamp._Copper(i)
+                                  for i in range(4))
+        stackup = StackupBuild(layers=[
+            DielectricLayer(thickness_mm=4.0, er=4.3) for _ in range(3)])
+        net = TraceNet('TOP', [
+            TraceSegment('TOP', 0, (1.0, 3.0), (10.0, 3.0), 0.3, 4.0),
+        ])
+        project = OpenEMSProject(OpenEMSConfig())
+        project.set_stackup(stackup)
+        project.set_board_bounds(0, 0, 200, 200)
+        layer_to_z = build_layer_z_map(_B(), stackup, trace_z_fallback=0.8)
+        project.add_ground_plane(_B().copper_layers[-1].id, layer_to_z)
+        project.add_microstrip_trace(net, layer_to_z)
+        project.add_trace_ports(net, excite_port_at_start=True)
+        script = project.generate_script('/tmp/x')
+        self.assertEqual(self._bc(script), ['PML_8'] * 6)
+        self.assertEqual(project._setup_warnings, [])
+
+    def test_run_surfaces_clamp_note(self):
+        # run() wiring (hermetic fake runner): the clamp note reaches
+        # result.warnings without executing openEMS.
+        project = self._panel_project()
+        with tempfile.TemporaryDirectory(prefix='wake15_bc_') as d:
+            with open(os.path.join(d, 'port.s2p'), 'w') as fh:
+                fh.write('# GHz S MA R 50\n')
+            project._run_script = lambda script, python_bin, timeout: (0, '', '')
+            result = project.run(sim_path=d, timeout=10)
+        self.assertTrue(result.success)
+        self.assertEqual(len(result.warnings), 1)
+        self.assertIn('PML budget for z', result.warnings[0])
 
 
 if __name__ == '__main__':
