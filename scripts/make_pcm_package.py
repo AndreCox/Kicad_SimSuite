@@ -67,8 +67,14 @@ def read_version() -> str:
     return m.group(1)
 
 
-def build_cpp(so_dir: Path, python_exe: str) -> Path:
-    """Rebuild the C++ extension into so_dir.  Returns the built .so path."""
+def build_cpp(so_dir: Path, python_exe: str) -> list[Path]:
+    """Rebuild the C++ extension into so_dir.
+
+    Returns every ABI-specific ``_fast_solver*.so`` present afterwards: the
+    fresh build plus any other-ABI builds already in ``so_dir``.  Python's
+    import machinery picks the file matching the running interpreter, so one
+    package serves every Linux KiCad Python version (3.11 / 3.12 / 3.14 ...).
+    """
     print("[packager] Building C++ extension ...")
     cmake = shutil.which("cmake")
     if not cmake:
@@ -89,35 +95,24 @@ def build_cpp(so_dir: Path, python_exe: str) -> Path:
         "-DCMAKE_BUILD_TYPE=Release")
     run(cmake, "--build", ".", "--config", "Release")
 
-    # Find the built .so.  Stale builds of other ABIs can accumulate in the
-    # source tree, so when there is more than one candidate, prefer the module
-    # whose tag matches the target interpreter's SOABI (e.g. cpython-311) —
-    # otherwise a wrong-ABI .so could be bundled silently.
-    so_files = list(so_dir.glob("_fast_solver*.so"))
-    if not so_files:
-        so_files = list(build_dir.glob("_fast_solver*.so"))
-    if not so_files:
+    # The fresh build lands in build_dir; prefer it over any stale .so that
+    # already sits in so_dir (globbing so_dir first used to bundle the stale
+    # files and silently ignore the build that was just run).
+    built_files = sorted(build_dir.glob("_fast_solver*.so"))
+    if not built_files:
+        built_files = sorted(so_dir.glob("_fast_solver*.so"))
+    if not built_files:
         raise RuntimeError("C++ extension build failed — no .so found")
-    if len(so_files) > 1:
-        try:
-            _abi = subprocess.run(
-                [str(python_exe), "-c",
-                 "import sysconfig; print(sysconfig.get_config_var('SOABI') or '')"],
-                capture_output=True, text=True, timeout=30,
-            ).stdout.strip()
-        except Exception:
-            _abi = ""
-        matched = [p for p in so_files if _abi and _abi in p.name]
-        if matched:
-            so_files = matched
-    built = so_files[0]
 
-    # Copy back into so_dir if it was placed in the build dir
-    dest = so_dir / built.name
-    if built != dest:
-        shutil.copy2(built, dest)
-    print(f"[packager] C++ extension → {dest}")
-    return dest
+    # Copy the fresh build(s) back into so_dir, overwriting same-ABI stale files.
+    for built in built_files:
+        dest = so_dir / built.name
+        if built != dest:
+            shutil.copy2(built, dest)
+
+    all_so = sorted(so_dir.glob("_fast_solver*.so"))
+    print(f"[packager] C++ extensions → {[p.name for p in all_so]}")
+    return all_so
 
 
 def find_all_native_so(src_dir: Path) -> list[Path]:
@@ -170,16 +165,13 @@ def main() -> None:
     # ── 1. Build C++ extension ────────────────────────────────────────────
     native_so_paths: list[Path] = []
     if args.skip_cpp:
-        # Pure-Python package: do NOT bundle pre-built .so files either —
-        # the C++ builder (_fast_solver) does not yet implement the
-        # truncated-CV Neumann-boundary halving (see TODO in
-        # native/__init__.py); bundling a stale .so would silently
-        # activate the buggy fast path on matching Python ABIs.
+        # Pure-Python package: do NOT bundle pre-built .so files — users of
+        # this package run the pure-Python solver fallback by design (e.g.
+        # platforms without a matching ABI build).
         print("[packager] --skip-cpp: pure-Python package (no .so bundled)")
     else:
         try:
-            built = build_cpp(NATIVE_DIR, args.python)
-            native_so_paths.append(built)
+            native_so_paths.extend(build_cpp(NATIVE_DIR, args.python))
         except Exception as exc:
             print(f"[packager] WARNING: C++ build failed — {exc}")
             print("[packager] Falling back to existing .so files (if any)")
