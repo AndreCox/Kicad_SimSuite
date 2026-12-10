@@ -22,15 +22,16 @@ import numpy as np
 sys.path.insert(0, '.')
 
 import matplotlib
+
 matplotlib.use('Agg')
 import matplotlib.colors
 import matplotlib.pyplot as plt
 from shapely.geometry import box
 
+from simsuite.core.board import LayerInfo
+from simsuite.pi.net_extractor import NetCopperLayer, NetExtraction
 from simsuite.pi.solver import PISolver
 from simsuite.pi.thermal import PIThermalSolver
-from simsuite.pi.net_extractor import NetExtraction, NetCopperLayer
-from simsuite.core.board import LayerInfo
 
 COPPER_SIGMA = 5.8e7
 COPPER_T = 35e-6

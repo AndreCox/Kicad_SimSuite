@@ -1,6 +1,5 @@
 import wx
 
-from simsuite.core.board import BoardData
 from simsuite.pi.power_tree import PowerRail
 
 

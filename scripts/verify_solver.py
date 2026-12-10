@@ -11,18 +11,16 @@ Tests:
 """
 
 import sys
-import math
-import time
+
 import numpy as np
 
 sys.path.insert(0, '.')
 
-from simsuite.pi.mesher import PIMesher
-from simsuite.pi.solver import PISolver
-from simsuite.pi.net_extractor import NetExtraction, NetCopperLayer, NetExtractor
-from simsuite.core.board import BoardData, LayerInfo
-
 from shapely.geometry import box
+
+from simsuite.core.board import LayerInfo
+from simsuite.pi.net_extractor import NetCopperLayer, NetExtraction
+from simsuite.pi.solver import PISolver
 
 R_SHEET = 1.0 / (5.8e7 * 35e-6)          # ~0.493 mΩ/sq for 1 oz Cu
 R_SHEET_2OZ = 1.0 / (5.8e7 * 70e-6)      # ~0.246 mΩ/sq for 2 oz Cu
@@ -136,7 +134,7 @@ def test_1d_bar():
 
     i_ratio = results.i_total / I_expected if I_expected > 0 else 0
 
-    print(f"  1D BAR  (10×2 mm, 1 oz Cu, 1 V)")
+    print("  1D BAR  (10×2 mm, 1 oz Cu, 1 V)")
     print(f"    Effective size: {len(set(rows))}×{len(set(cols))} cells")
     print(f"    Expected I: {I_expected:.4f} A  (eff L={L_eff:.1f} mm, W={W_eff:.1f} mm)")
     print(f"    Got I:      {results.i_total:.4f} A")
@@ -145,7 +143,7 @@ def test_1d_bar():
     print(f"    KCL:        {msg_kcl}")
     print(f"    Sources:    {msg_src}")
 
-    ok_mono, _, msg_mono = check_monotonicity(results)
+    _, msg_mono = check_monotonicity(results)
     print(f"    Monoton:    {msg_mono}")
 
     ok = 0.85 < i_ratio < 1.15 and ok_kcl and ok_src and i_ratio > 0
@@ -179,9 +177,9 @@ def test_2d_plane():
 
     ok_kcl, _, msg_kcl = check_kcl(results, i_total=results.i_total)
     ok_src, msg_src = check_source_currents(results)
-    ok_mono, _, msg_mono = check_monotonicity(results)
+    _, msg_mono = check_monotonicity(results)
 
-    print(f"\n  2D PLANE  (10×10 mm, 1 oz Cu, 1 V, src@5,5  gnd@9,9)")
+    print("\n  2D PLANE  (10×10 mm, 1 oz Cu, 1 V, src@5,5  gnd@9,9)")
     print(f"    I_total:    {results.i_total:.4f} A")
     print(f"    V range:    {results.v_min:.6f} – {results.v_max:.6f} V")
     print(f"    KCL:        {msg_kcl}")
@@ -221,9 +219,9 @@ def test_kcl():
     ok_kcl, err, msg_kcl = check_kcl(results, i_total=results.i_total)
     ok_src, msg_src = check_source_currents(results)
 
-    print(f"\n  KCL TEST  (5×5 mm, src@1,1:1V, load@4,4:0.1A)")
+    print("\n  KCL TEST  (5×5 mm, src@1,1:1V, load@4,4:0.1A)")
     print(f"    I_source:   {sum(results.source_currents):.6e} A")
-    print(f"    I_load:     0.1 A")
+    print("    I_load:     0.1 A")
     print(f"    KCL:        {msg_kcl}")
     print(f"    Sources:    {msg_src}")
 
@@ -266,11 +264,11 @@ def test_convergence():
                              ground_nodes=[(4.5, 0.5)])
             currents.append(r.i_total)
             n_nodes_list.append(r.n_nodes)
-        except Exception as e:
+        except Exception:
             currents.append(None)
             n_nodes_list.append(0)
 
-    print(f"\n  CONVERGENCE  (5×1 mm bar, 1 V)")
+    print("\n  CONVERGENCE  (5×1 mm bar, 1 V)")
     print(f"    {'cell(mm)':>10}  {'nodes':>6}  {'I(A)':>10}  {'ΔI':>10}")
     prev = None
     for cs, cur, nn in zip(sizes, currents, n_nodes_list):
@@ -290,7 +288,7 @@ def test_convergence():
     else:
         conv_rate = 0
         ok = False
-        print(f"    Convergence: insufficient data")
+        print("    Convergence: insufficient data")
 
     return ok, {f"h={s:.4f}": c for s, c in zip(sizes, currents)}
 
@@ -317,7 +315,7 @@ def test_symmetry():
         "SYM", voltage_sources=[(4.5, 0.5, 1.0)], ground_nodes=[(0.5, 0.5)])
 
     match = abs(r1.i_total - r2.i_total) / max(r1.i_total, r2.i_total)
-    print(f"\n  SYMMETRY")
+    print("\n  SYMMETRY")
     print(f"    I A→B: {r1.i_total:.6f} A")
     print(f"    I B→A: {r2.i_total:.6f} A")
     print(f"    ΔI:    {match:.4%}")
@@ -336,20 +334,25 @@ def check_kcl(results, tol=1e-6, i_total=0.0):
     return ok, err, f"error={err:.6e} A  (i_total={i_total:.4f} A)  {'OK' if ok else 'FAIL'}"
 
 
-def check_source_currents(results, min_A=1e-12, max_A=1e6):
+def check_source_currents(results, min_amps=1e-12, max_amps=1e6):
     srcs = [abs(v) for v in results.source_currents]
-    ok = all(min_A < s < max_A for s in srcs)
-    return ok, f"{['{:.4e}'.format(s) for s in srcs]}  {'OK' if ok else 'FAIL'}"
+    ok = all(min_amps < s < max_amps for s in srcs)
+    return ok, f"{[f'{s:.4e}' for s in srcs]}  {'OK' if ok else 'FAIL'}"
 
 
 def check_monotonicity(results):
+    """Radial-order check: cells nearer V-max should not read lower.
+
+    Returns (ratio, message). Informational only — radial ordering is
+    physical for the 1D bar, not for corner-grounded 2D pours.
+    """
     if not results.voltage_grid:
-        return True, 0.0, "skip: no grid"
+        return 0.0, "skip: no grid"
     lid = next(iter(results.voltage_grid))
     vg = results.voltage_grid[lid]
     nonnan = ~np.isnan(vg)
     if nonnan.sum() < 10:
-        return True, 0.0, "skip: too few cells"
+        return 0.0, "skip: too few cells"
     vmax_pos = np.unravel_index(np.nanargmax(vg), vg.shape)
     ix = np.arange(vg.shape[0]) - vmax_pos[0]
     iy = np.arange(vg.shape[1]) - vmax_pos[1]
@@ -358,8 +361,9 @@ def check_monotonicity(results):
     total = 0
     rows, cols = np.where(nonnan)
     n_valid = len(rows)
+    rng = np.random.default_rng(42)  # seeded: validation runs must be reproducible
     for _ in range(min(500, n_valid * n_valid)):
-        a, b = np.random.randint(n_valid), np.random.randint(n_valid)
+        a, b = int(rng.integers(n_valid)), int(rng.integers(n_valid))
         if a == b:
             continue
         ri, ci = rows[a], cols[a]
@@ -369,7 +373,7 @@ def check_monotonicity(results):
             violations += 1
     ratio = violations / max(total, 1)
     ok = ratio < 0.05
-    return ok, ratio, f"violations={violations}/{total}={ratio:.1%}  {'OK' if ok else 'FAIL'}"
+    return ratio, f"violations={violations}/{total}={ratio:.1%}  {'OK' if ok else 'FAIL'}"
 
 
 def test_thermal_1d_bar():
@@ -382,8 +386,8 @@ def test_thermal_1d_bar():
       2. Max temperature is at the center of the bar
       3. Total current is significantly lower than isothermal due to heating
     """
-    from simsuite.pi.thermal import PIThermalSolver
     from simsuite.pi.solver import PISolver
+    from simsuite.pi.thermal import PIThermalSolver
     poly = box(0, 0, 10, 2)
     ext = _extraction_from_polygon(
         poly, net_name="BAR_THERMAL",
@@ -431,7 +435,7 @@ def test_thermal_1d_bar():
 
     ok_conv = thermal_res.converged
 
-    print(f"\n  THERMAL 1D BAR  (10x2 mm, 1 oz Cu, 5 mV, h=10)")
+    print("\n  THERMAL 1D BAR  (10x2 mm, 1 oz Cu, 5 mV, h=10)")
     print(f"    Picard Converged: {thermal_res.converged} ({thermal_res.n_iterations} iterations)")
     print(f"    Peak Temp (T_max): {thermal_res.t_max:.2f} °C (Rise: {thermal_res.delta_t_max:.2f} °C)")
     print(f"    Center Temp:      {center_temp:.2f} °C")
@@ -472,7 +476,7 @@ def main():
         print(f"  [{name}]")
         print(f"{'─' * 65}")
         try:
-            ok, data = fn()
+            ok, _ = fn()
             status = "PASS" if ok else "FAIL"
             print(f"\n  >>> {status}")
             all_ok = all_ok and ok

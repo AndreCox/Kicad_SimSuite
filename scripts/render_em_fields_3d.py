@@ -31,8 +31,8 @@ from pathlib import Path
 # allow running from a source checkout without installation
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from simsuite.em.field_reader import HDF5FieldReader  # noqa: E402
-from simsuite.em.field_visualizer_3d import (  # noqa: E402
+from simsuite.em.field_reader import HDF5FieldReader
+from simsuite.em.field_visualizer_3d import (
     ContextBox,
     load_peak_snapshot,
     render_cut_plane,

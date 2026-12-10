@@ -41,7 +41,8 @@ except ImportError:
           'interpreter (run with the system Python that ships KiCad).')
     sys.exit(0)
 
-import matplotlib
+import matplotlib  # noqa: E402 — must follow the pcbnew guard above
+
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.colors import LogNorm  # noqa: E402
@@ -566,9 +567,9 @@ def fig_vout_irdrop(results, mesh, sources, loads, v_nom, outdir: Path,
             cmap='viridis', label='V [V]',
             tickfmt=lambda v, _p: f'{v:.4f}')
     _mark_bc(axes[0], sources, loads)
-    im = _imshow(axes[1], drop, mesh,
-                 f'Vout IR drop — {lname}  (max {np.nanmax(drop):.1f} mV)',
-                 cmap='inferno', label='ΔV [mV]')
+    _imshow(axes[1], drop, mesh,
+            f'Vout IR drop — {lname}  (max {np.nanmax(drop):.1f} mV)',
+            cmap='inferno', label='ΔV [mV]')
     _mark_bc(axes[1], sources, loads)
     fig.suptitle('Vout power bus — 24 V, 6 × 1 A motor channels + buck load',
                  fontsize=12)

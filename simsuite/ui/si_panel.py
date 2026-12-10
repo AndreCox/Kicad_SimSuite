@@ -2,16 +2,16 @@ from __future__ import annotations
 
 import threading
 
-import wx
 import numpy as np
+import wx
 
-from simsuite.ui.widgets.plot_canvas import MplCanvas
 from simsuite.core.board import BoardData
-from simsuite.si.trace_extractor import TraceExtractor, CoupledPair
-from simsuite.si.stackup import build_stackup
-from simsuite.si.openems_bridge import OpenEMSProject, OpenEMSConfig, SimulationResult
-from simsuite.si.s_param import SParamAnalyzer
 from simsuite.si.crosstalk import CrosstalkAnalyzer
+from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject, SimulationResult
+from simsuite.si.s_param import SParamAnalyzer
+from simsuite.si.stackup import build_stackup
+from simsuite.si.trace_extractor import TraceExtractor
+from simsuite.ui.widgets.plot_canvas import MplCanvas
 
 
 class SIPanel(wx.Panel):
@@ -156,7 +156,7 @@ class SIPanel(wx.Panel):
         if not nets:
             self._log.AppendText('Select at least one net.\n')
             return
-        self._log.AppendText(f'\n=== Analytical Crosstalk Analysis ===\n')
+        self._log.AppendText('\n=== Analytical Crosstalk Analysis ===\n')
         stackup = build_stackup(self._board) if self._board else None
         sub_h = stackup.layers[0].thickness_mm if stackup and stackup.layers else 0.8
         width = 0.3
@@ -166,7 +166,7 @@ class SIPanel(wx.Panel):
                 continue
             w = net.avg_width_mm or 0.3
             width = (width + w) / 2
-            for j, other in enumerate(nets):
+            for other in nets:
                 if other == net_name:
                     continue
                 net_other = self._extractor.get_net(other)
@@ -200,9 +200,8 @@ class SIPanel(wx.Panel):
         # Ensure openEMS is available — offer an on-demand source build
         # (openems_setup.build_openems) when it is missing.
         from simsuite.app.config import config as app_config
-        if not app_config.openems_available:
-            if not self._offer_openems_setup():
-                return
+        if not app_config.openems_available and not self._offer_openems_setup():
+            return
 
         freq_ghz = self._freq_ctrl.GetValue()
         res = self._res_ctrl.GetValue()
@@ -239,7 +238,7 @@ class SIPanel(wx.Panel):
                 project.add_microstrip_trace(net, layer_to_z)
                 project.add_trace_ports(net)
 
-        self._log.AppendText(f'\n=== Running openEMS ===\n')
+        self._log.AppendText('\n=== Running openEMS ===\n')
         self._log.AppendText(f'  Nets: {", ".join(nets)}\n')
         self._log.AppendText(f'  Freq: {freq_ghz}GHz, Res: {res}mm\n')
         self._log.AppendText(f'  Ports: {len(project._ports)}\n')
@@ -318,14 +317,14 @@ class SIPanel(wx.Panel):
         self._btn_run.Enable()
         self._btn_run.SetLabel('Run openEMS')
         if result.success:
-            self._log.AppendText(f'Simulation completed.\n')
+            self._log.AppendText('Simulation completed.\n')
             if result.touchstone_path:
                 self._log.AppendText(f'  Touchstone: {result.touchstone_path}\n')
                 self._load_touchstone(result.touchstone_path)
         elif result.stderr and 'not found' in result.stderr:
             self._log.AppendText('openEMS binary not found. Install openEMS or use "Export Script".\n')
         else:
-            self._log.AppendText(f'Simulation failed.\n')
+            self._log.AppendText('Simulation failed.\n')
             if result.stdout:
                 self._log.AppendText(result.stdout[-2000:] + '\n')
             if result.stderr:
@@ -459,7 +458,7 @@ class _XtalkPanel(wx.Panel):
 
     def show(self, next_db, fext_db, z0_single, z0_diff):
         self._log.Clear()
-        self._log.AppendText(f'Crosstalk Analysis Results\n')
+        self._log.AppendText('Crosstalk Analysis Results\n')
         self._log.AppendText(f'  NEXT: {next_db:.1f} dB\n')
         self._log.AppendText(f'  FEXT: {fext_db:.1f} dB\n')
         if z0_single:

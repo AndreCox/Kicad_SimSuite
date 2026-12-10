@@ -2,10 +2,8 @@ import os
 from pathlib import Path
 
 import wx
-import numpy as np
 
-from simsuite.em import EMFieldVisualizer, HDF5FieldReader, plot_field_slice
-
+from simsuite.em import EMFieldVisualizer, plot_field_slice
 
 HDF5_WILDCARD = "HDF5 Field Files (*.h5)|*.h5|VTK Field Files (*.vtr)|*.vtr|All Files (*.*)|*.*"
 
@@ -111,7 +109,6 @@ class EMPanel(wx.Panel):
         coord = {'x': f.mesh_x, 'y': f.mesh_y, 'z': f.mesh_z}[axis]
         if len(coord) < 2:
             return
-        lo, hi = float(coord[0]), float(coord[-1])
         self._slider_pos.SetRange(0, max(1, len(coord) - 1))
         self._slider_pos.SetValue(len(coord) // 2)
 
@@ -173,7 +170,7 @@ class EMPanel(wx.Panel):
             f = self._visualizer.field
             label = f"{f.dump_type_name}-field | {f.dims[0]}×{f.dims[1]}×{f.dims[2]} | {self._visualizer.timestep_count} timesteps"
             self._st_field.SetLabel(label)
-            comp_choices = ['Magnitude'] + list(f.component_names)
+            comp_choices = ['Magnitude', *f.component_names]
             self._choice_comp.Set(comp_choices)
             self._choice_comp.SetSelection(0)
             self._enable_controls(True)

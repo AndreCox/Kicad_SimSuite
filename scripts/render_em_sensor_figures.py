@@ -25,6 +25,7 @@ import numpy as np
 sys.path.insert(0, '.')
 
 import matplotlib
+
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
@@ -90,7 +91,7 @@ def render_bfield_map_figure(out_dir: str) -> str:
     ]
 
     for ax, (title, pts, (x0, x1, y0, y1), (sx, sy)) in zip(axes, scenarios):
-        xs, ys, bmt = b_map_on_grid(pts, 0.0, CURRENT_A, (x0, x1), (y0, y1))
+        _, _, bmt = b_map_on_grid(pts, 0.0, CURRENT_A, (x0, x1), (y0, y1))
         # Clip to the 99.5 percentile: |B| diverges at the wire itself
         vmax = float(np.percentile(bmt, 99.5))
         im = ax.imshow(

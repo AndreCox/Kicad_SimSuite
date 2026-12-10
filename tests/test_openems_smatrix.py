@@ -22,7 +22,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
-from simsuite.si.stackup import StackupBuild, DielectricLayer
+from simsuite.si.stackup import DielectricLayer, StackupBuild
 from simsuite.si.trace_extractor import TraceNet, TraceSegment
 
 
@@ -62,7 +62,7 @@ class TestGenerateScriptExciteOnly(unittest.TestCase):
         excited = [ln for ln in ports if 'excite=1' in ln]
         self.assertEqual(len(excited), 1, 'exactly one port must be excited')
         self.assertIn('MSLPort(CSX, 2,', excited[0])
-        self.assertIn('excite=0', [ln for ln in ports if 'MSLPort(CSX, 1,' in ln][0])
+        self.assertIn('excite=0', next(ln for ln in ports if 'MSLPort(CSX, 1,' in ln))
 
     def test_excite_only_writes_column_npz_not_touchstone(self):
         project = _build_two_port_project()
@@ -149,7 +149,8 @@ class TestRunSMatrixOrchestrator(unittest.TestCase):
                 np.testing.assert_allclose(s_mat[:, :, j], expected)
             # Touchstone: combined N-port file with per-port excitation header
             self.assertEqual(os.path.basename(ts_path), 'port.s2p')
-            lines = open(ts_path).read().splitlines()
+            with open(ts_path) as fh:
+                lines = fh.read().splitlines()
             self.assertIn('# GHz S MA R 50', lines)
             data_lines = [ln for ln in lines if not ln.startswith(('!', '#'))]
             self.assertEqual(len(data_lines), n_freq)

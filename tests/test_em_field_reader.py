@@ -7,8 +7,8 @@ mm-based sim).  SimSuite works in mm, so mesh_files must DIVIDE by scaling
 show axes 1e6x too small.
 """
 import os
-import unittest
 import tempfile
+import unittest
 
 import numpy as np
 

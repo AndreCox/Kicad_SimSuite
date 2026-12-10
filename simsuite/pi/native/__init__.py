@@ -9,24 +9,30 @@ from __future__ import annotations
 
 import sys
 import warnings
-import numpy as np
 
+import numpy as np
 from scipy.sparse import csr_matrix, lil_matrix
 
 # Try to import the native module
 try:
     from simsuite.pi.native._fast_solver import (
-        mesh_point_in_polygon as _native_mesh,
-        build_conductance_matrix_single as _native_build_single,
-        solve_dense as _native_solve_dense,
         MPData,
+    )
+    from simsuite.pi.native._fast_solver import (
+        build_conductance_matrix_single as _native_build_single,
+    )
+    from simsuite.pi.native._fast_solver import (
+        mesh_point_in_polygon as _native_mesh,
+    )
+    from simsuite.pi.native._fast_solver import (
+        solve_dense as _native_solve_dense,
     )
     _HAS_NATIVE = True
     print(f"[SimSuite] C++ native extension loaded (Python {sys.version})", flush=True)
 except ImportError as _e:
     _HAS_NATIVE = False
     print(f"[SimSuite] WARNING: C++ native extension NOT available (Python {sys.version}): {_e}", flush=True)
-    print(f"[SimSuite] Falling back to pure-Python mesher. Rebuild with: cd simsuite/pi/native && cmake -B build && cmake --build build", flush=True)
+    print("[SimSuite] Falling back to pure-Python mesher. Rebuild with: cd simsuite/pi/native && cmake -B build && cmake --build build", flush=True)
     warnings.warn(
         "Native C++ solver extension not available. "
         "Building with: cd simsuite/pi/native && cmake -B build && cmake --build build",
@@ -112,8 +118,6 @@ def fast_build_conductance_single(
 
     Returns (G_csr, n_active, cell_to_active_dict).
     """
-    nx, ny = grid.shape
-
     if _HAS_NATIVE:
         grid_bool = grid.astype(bool) if grid.dtype != bool else grid
         tg = temp_grid if temp_grid is not None else None
@@ -157,8 +161,8 @@ def _build_conductance_single_python(
     # -- first order, +125% for a 0.2 mm trace at 0.25 mm cells.
     # MUST mirror mesher._build_conductance_python and the solver's exact
     # power-grid weights (solver.py, wx/wy) or ΣP·dA == V·I breaks.
-    # TODO(C++): _native_build_single must implement the same halving when
-    # rebuilt (see masking.py boundary-semantics note).
+    # The native extension implements the same halving (fast_solver.cpp);
+    # tests/test_native_parity.py guards Python<->native equivalence.
     cop = np.asarray(grid) > 0
     above = np.zeros((nx, ny), dtype=bool)
     above[:, 0] = True

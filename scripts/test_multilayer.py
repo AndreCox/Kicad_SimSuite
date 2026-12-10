@@ -2,14 +2,16 @@
 """Multi-layer solver test — checks for V > V_in bug."""
 
 import sys
+
 import numpy as np
 
 sys.path.insert(0, '.')
 
-from shapely.geometry import box, Point
-from simsuite.pi.solver import PISolver
-from simsuite.pi.net_extractor import NetExtraction, NetCopperLayer
+from shapely.geometry import Point, box
+
 from simsuite.core.board import LayerInfo
+from simsuite.pi.net_extractor import NetCopperLayer, NetExtraction
+from simsuite.pi.solver import PISolver
 
 
 class MultiLayerMockBoard:
@@ -171,7 +173,6 @@ def test_two_layers_via_cross_layer():
 #  Test 3: Three layers, donut plane, 16 vias
 # ═══════════════════════════════════════════════════════════════
 def test_three_layers_donut():
-    from shapely.geometry import Polygon
     outer = box(0, 0, 10, 10)
     inner = box(3, 3, 7, 7)
     donut = outer.difference(inner)

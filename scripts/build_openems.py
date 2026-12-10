@@ -20,7 +20,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import textwrap
 from pathlib import Path
 
@@ -136,7 +135,7 @@ def build_csxcad(version: str, build_dir: Path, install_prefix: Path, nproc: int
     """Clone, configure, build, and install CSXCAD."""
     src = build_dir / "CSXCAD"
     clone_or_update(
-        f"https://github.com/thliebig/CSXCAD.git",
+        "https://github.com/thliebig/CSXCAD.git",
         f"v{version}",
         src,
     )
@@ -162,7 +161,7 @@ def build_openems(version: str, build_dir: Path, install_prefix: Path, csxcad_cm
     """Clone, configure, build, and install openEMS."""
     src = build_dir / "openEMS"
     clone_or_update(
-        f"https://github.com/thliebig/openEMS.git",
+        "https://github.com/thliebig/openEMS.git",
         f"v{version}",
         src,
     )
@@ -195,6 +194,19 @@ def build_openems(version: str, build_dir: Path, install_prefix: Path, csxcad_cm
 #  Verification
 # ---------------------------------------------------------------------------
 
+def _find_site_packages(prefix: Path) -> Path | None:
+    """Locate the ABI-matched site-packages directory under a vendor prefix."""
+    py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    candidates = [
+        prefix / "lib" / py_tag / "site-packages",
+        *(prefix / "lib").glob("python*/site-packages"),
+    ]
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return None
+
+
 def verify_install(prefix: Path) -> bool:
     """Try importing openEMS and CSXCAD with the given prefix on sys.path."""
     # Temporarily modify sys.path for this check
@@ -210,16 +222,7 @@ def verify_install(prefix: Path) -> bool:
         os.environ[ld_key] = f"{lib}:{cur_ld}" if cur_ld else lib
 
     # Find site-packages directory
-    py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    sp_candidates = [
-        prefix / "lib" / py_tag / "site-packages",
-        *(prefix / "lib").glob("python*/site-packages"),
-    ]
-    sp_dir: Path | None = None
-    for c in sp_candidates:
-        if c.is_dir():
-            sp_dir = c
-            break
+    sp_dir = _find_site_packages(prefix)
 
     if sp_dir and str(sp_dir) not in sys.path:
         sys.path.insert(0, str(sp_dir))
@@ -230,8 +233,8 @@ def verify_install(prefix: Path) -> bool:
             if "openEMS" in mod_name or "CSXCAD" in mod_name:
                 del sys.modules[mod_name]
 
+        import CSXCAD  # noqa: F401 — availability probe
         import openEMS
-        import CSXCAD
         log.info("✓ openEMS imported successfully (versionDir=%s)", getattr(openEMS, "versionDir", "N/A"))
         log.info("✓ CSXCAD imported successfully")
         return True
@@ -329,6 +332,7 @@ def main() -> None:
         for so in sorted(VENDOR_DIR.rglob("*.so*")):
             size = so.stat().st_size
             log.info("  %s  (%.1f MB)", so.relative_to(VENDOR_DIR), size / 1e6)
+        sp_dir = _find_site_packages(VENDOR_DIR)
         if sp_dir:
             log.info("")
             log.info("Python packages:")

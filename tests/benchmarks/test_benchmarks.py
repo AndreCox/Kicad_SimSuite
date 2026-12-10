@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from shapely.geometry import Polygon, Point
+from shapely.geometry import Polygon
 
 # ---------------------------------------------------------------------------
 #  Helper: generate synthetic board geometry
@@ -45,8 +45,8 @@ class TestMesherBenchmarks:
     @pytest.mark.parametrize("cell_size", [0.5, 1.0, 2.0])
     def test_mesh_single_layer(self, benchmark, cell_size):
         """Time to generate a single-layer rectangular mesh."""
-        from simsuite.pi.mesher import PIMesher
         from simsuite.pi import net_extractor as ext_mod
+        from simsuite.pi.mesher import PIMesher
 
         # Build a fake NetExtraction with one rectangular layer (50×30 mm area)
         poly = _make_rect_poly(25, 15, 50, 30)
@@ -63,13 +63,13 @@ class TestMesherBenchmarks:
     @pytest.mark.parametrize("n_polys", [10, 50, 100])
     def test_mesh_complex_geometry(self, benchmark, n_polys):
         """Mesh generation with many disjoint polygons (simulating complex copper pour)."""
-        from simsuite.pi.mesher import PIMesher
         from simsuite.pi import net_extractor as ext_mod
+        from simsuite.pi.mesher import PIMesher
 
         layers_data = ext_mod.NetExtraction(net_name="test")
         np.random.seed(42)
         polys = []
-        for i in range(n_polys):
+        for _ in range(n_polys):
             cx = np.random.uniform(0, 80)
             cy = np.random.uniform(0, 60)
             w = np.random.uniform(2, 10)
@@ -91,8 +91,8 @@ class TestMesherBenchmarks:
     @pytest.mark.parametrize("grid_frac", [0.1, 0.3, 0.5])
     def test_conductance_matrix(self, benchmark, grid_frac):
         """Time to build the conductance matrix for various fill fractions."""
-        from simsuite.pi.mesher import PIMesher
         from simsuite.pi import net_extractor as ext_mod
+        from simsuite.pi.mesher import PIMesher
 
         nx, ny = 80, 60
         # Create a grid with a fraction of cells filled
@@ -130,7 +130,8 @@ class TestFieldCalculatorBenchmarks:
     def test_biot_savart_segments(self, benchmark, n_segments):
         """Time to compute B-field from a multi-segment trace."""
         from simsuite.app.field_calculator import (
-            compute_b_field_from_current, SensorRegion,
+            SensorRegion,
+            compute_b_field_from_current,
         )
 
         # Horizontal line of n_segments

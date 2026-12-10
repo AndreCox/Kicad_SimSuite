@@ -32,7 +32,6 @@ class TestOverlapMask:
         whose control volumes intersect the band, as one continuous chain.
         """
         band = box(2.0, 5.15, 18.0, 5.35)
-        xs, ys = _grid()
         mask_pts = copper_mask(41, 21, 0.0, 0.0, 0.5, 0.5, band)
         mask_ovl = copper_mask_overlap(41, 21, 0.0, 0.0, 0.5, 0.5, band)
 

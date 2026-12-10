@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 from kipy.board import Board
-from kipy.board_types import is_copper_layer, BoardLayer
-from shapely.geometry import Polygon, Point
-
-from kipy.board_types import ZoneType
+from kipy.board_types import BoardLayer, ZoneType, is_copper_layer
+from shapely.geometry import Polygon
 
 NM_TO_MM = 1e-6
 
@@ -82,7 +80,6 @@ class BoardData:
     @property
     def copper_layers(self) -> list[LayerInfo]:
         """Return copper layers sorted top-to-bottom (F_Cu first, B_Cu last)."""
-        from kipy.board_types import BoardLayer
         # F_Cu has the lowest copper layer ID (3), B_Cu the highest (34)
         # Sorting by ID ascending gives top-to-bottom order matching KiCad's layer manager
         return sorted(
@@ -182,10 +179,10 @@ class BoardData:
                     for node in pwh.outline.nodes:
                         if hasattr(node, 'point'):
                             outline_pts.append((node.point.x * NM_TO_MM, node.point.y * NM_TO_MM))
-                    
+
                     if len(outline_pts) < 3:
                         continue
-                        
+
                     holes_list = []
                     if hasattr(pwh, 'holes'):
                         for hole in pwh.holes:
@@ -195,7 +192,7 @@ class BoardData:
                                     hole_pts.append((node.point.x * NM_TO_MM, node.point.y * NM_TO_MM))
                             if len(hole_pts) >= 3:
                                 holes_list.append(hole_pts)
-                                
+
                     polys.append(Polygon(outline_pts, holes_list))
         return polys
 
@@ -210,10 +207,10 @@ class BoardData:
                         for node in pwh.outline.nodes:
                             if hasattr(node, 'point'):
                                 outline_pts.append((node.point.x * NM_TO_MM, node.point.y * NM_TO_MM))
-                        
+
                         if len(outline_pts) < 3:
                             continue
-                            
+
                         holes_list = []
                         if hasattr(pwh, 'holes'):
                             for hole in pwh.holes:
@@ -223,7 +220,7 @@ class BoardData:
                                         hole_pts.append((node.point.x * NM_TO_MM, node.point.y * NM_TO_MM))
                                 if len(hole_pts) >= 3:
                                     holes_list.append(hole_pts)
-                                    
+
                         polys.append(Polygon(outline_pts, holes_list))
         return polys
 
@@ -251,32 +248,30 @@ class BoardData:
     def get_pad_polygons_for_net(self, net_name: str, layer_id: int) -> list[Polygon]:
         polys = []
         for p in self._pads:
-            if p.net and p.net.name == net_name:
-                on_layer = False
-                if hasattr(p, 'padstack') and p.padstack.copper_layers:
-                    for cl in p.padstack.copper_layers:
-                        if cl.layer == layer_id:
-                            on_layer = True
-                            w = cl.size.x * NM_TO_MM if hasattr(cl, 'size') else 0.5
-                            h = cl.size.y * NM_TO_MM if hasattr(cl, 'size') else 0.5
-                            x = p.position.x * NM_TO_MM
-                            y = p.position.y * NM_TO_MM
+            if (p.net and p.net.name == net_name
+                    and hasattr(p, 'padstack') and p.padstack.copper_layers):
+                for cl in p.padstack.copper_layers:
+                    if cl.layer == layer_id:
+                        w = cl.size.x * NM_TO_MM if hasattr(cl, 'size') else 0.5
+                        h = cl.size.y * NM_TO_MM if hasattr(cl, 'size') else 0.5
+                        x = p.position.x * NM_TO_MM
+                        y = p.position.y * NM_TO_MM
 
-                            pad_box = Polygon([
-                                (x - w/2, y - h/2),
-                                (x + w/2, y - h/2),
-                                (x + w/2, y + h/2),
-                                (x - w/2, y + h/2)
-                            ])
+                        pad_box = Polygon([
+                            (x - w/2, y - h/2),
+                            (x + w/2, y - h/2),
+                            (x + w/2, y + h/2),
+                            (x - w/2, y + h/2)
+                        ])
 
-                            if hasattr(p.padstack, 'angle') and p.padstack.angle and hasattr(p.padstack.angle, 'degrees'):
-                                angle = p.padstack.angle.degrees
-                                if angle != 0:
-                                    from shapely.affinity import rotate
-                                    pad_box = rotate(pad_box, angle, origin=(x, y))
+                        if hasattr(p.padstack, 'angle') and p.padstack.angle and hasattr(p.padstack.angle, 'degrees'):
+                            angle = p.padstack.angle.degrees
+                            if angle != 0:
+                                from shapely.affinity import rotate
+                                pad_box = rotate(pad_box, angle, origin=(x, y))
 
-                            polys.append(pad_box)
-                            break
+                        polys.append(pad_box)
+                        break
         return polys
 
     def board_bounds_mm(self) -> tuple[float, float, float, float]:
@@ -311,7 +306,7 @@ class BoardData:
         for z in self._zones:
             fp = z.filled_polygons
             if isinstance(fp, dict):
-                for lid, polys in fp.items():
+                for polys in fp.values():
                     for pwh in polys:
                         for node in pwh.outline.nodes:
                             if hasattr(node, 'point'):

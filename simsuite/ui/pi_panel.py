@@ -5,12 +5,11 @@ import threading
 import wx
 
 from simsuite.core.board import BoardData
-from simsuite.pi.power_tree import PowerTreeDetector, PowerRail, SourceAssignment, LoadAssignment
 from simsuite.pi.net_extractor import NetExtractor
+from simsuite.pi.power_tree import PowerRail, PowerTreeDetector
 from simsuite.pi.solver import PISolver
 from simsuite.pi.thermal import PIThermalSolver, ThermalResults
 from simsuite.ui.board_canvas import BoardCanvas
-from simsuite.errors import ValidationError
 
 
 def _format_voltage(rail) -> str:
@@ -374,10 +373,10 @@ class PIPanel(wx.Panel):
         self._btn_update_rails.Enable()
 
         # Auto-rerun simulation if we had results and the rail still exists
-        if had_results and reselected and self._current_rail:
-            if self._current_rail.sources or self._current_rail.loads:
-                self._log.AppendText("  Auto-rerunning simulation with updated board...\n")
-                wx.CallAfter(self._trigger_rerun)
+        if (had_results and reselected and self._current_rail
+                and (self._current_rail.sources or self._current_rail.loads)):
+            self._log.AppendText("  Auto-rerunning simulation with updated board...\n")
+            wx.CallAfter(self._trigger_rerun)
 
     def _trigger_rerun(self):
         """Trigger a solve with the current settings."""

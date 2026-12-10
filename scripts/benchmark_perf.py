@@ -8,14 +8,17 @@ Produces:
   4. overall_summary.png  — bar chart of all speedups
 """
 
-import sys, os, time
+import os
+import sys
+import time
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import numpy as np
 import matplotlib
+import numpy as np
+
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from matplotlib.gridspec import GridSpec
 
 # Use a clean style
 plt.style.use('seaborn-v0_8-whitegrid')
@@ -46,7 +49,8 @@ def mesh_old(polygon, nx, ny, x0, y0, dx, dy):
     else:
         return mask.reshape(nx, ny)
     for poly in polys:
-        if poly.is_empty: continue
+        if poly.is_empty:
+            continue
         ext_path = MplPath(np.array(poly.exterior.coords))
         poly_mask = ext_path.contains_points(pts)
         for hole in poly.interiors:
@@ -69,7 +73,8 @@ def mesh_new(polygon, nx, ny, x0, y0, dx, dy):
         return np.zeros((nx, ny), dtype=bool)
     all_coords, all_codes = [], []
     for poly in polys:
-        if poly.is_empty: continue
+        if poly.is_empty:
+            continue
         ext = np.array(poly.exterior.coords)
         all_coords.append(ext)
         all_codes.append([MplPath.MOVETO] + [MplPath.LINETO] * (len(ext)-2) + [MplPath.CLOSEPOLY])
@@ -95,19 +100,19 @@ for n_polys in poly_counts:
              for _ in range(n_polys)]
     from shapely.ops import unary_union
     merged = unary_union(polys)
-    
+
     old_times, new_times = [], []
     for sz in mesh_sizes:
         t0 = time.perf_counter()
         for _ in range(3):
             mesh_old(merged, sz, sz, 0, 0, 1.0, 1.0)
         old_times.append((time.perf_counter() - t0) / 3 * 1000)
-        
+
         t0 = time.perf_counter()
         for _ in range(3):
             mesh_new(merged, sz, sz, 0, 0, 1.0, 1.0)
         new_times.append((time.perf_counter() - t0) / 3 * 1000)
-    
+
     mesh_results[n_polys] = (old_times, new_times)
 
 # ---------------------------------------------------------------------------
@@ -126,7 +131,6 @@ def build_thermal_system_vectorized(nx, ny, n_layers, cell_mm, gap_mm):
 
     # Full copper on all layers
     layer_masks = np.ones((n_layers, nx, ny), dtype=bool)
-    active = np.ones((nx, ny), dtype=bool)
 
     # Node mapping
     node_idx = np.full((n_layers, nx, ny), -1, dtype=np.int32)
@@ -152,20 +156,24 @@ def build_thermal_system_vectorized(nx, ny, n_layers, cell_mm, gap_mm):
         nidx = node_idx[li]
 
         east = mask[:, :-1] & mask[:, 1:]
-        ns = nidx[:, :-1]; ne = nidx[:, 1:]
+        ns = nidx[:, :-1]
+        ne = nidx[:, 1:]
         east &= (ns >= 0) & (ne >= 0)
         if np.any(east):
             r, c = ns[east], ne[east]
-            rows.extend([r, c, r, c]); cols.extend([c, r, r, c])
+            rows.extend([r, c, r, c])
+            cols.extend([c, r, r, c])
             vals.extend([np.full(len(r), -g_lat_x), np.full(len(c), -g_lat_x),
                          np.full(len(r), g_lat_x), np.full(len(c), g_lat_x)])
 
         south = mask[:-1, :] & mask[1:, :]
-        ns2 = nidx[:-1, :]; nso = nidx[1:, :]
+        ns2 = nidx[:-1, :]
+        nso = nidx[1:, :]
         south &= (ns2 >= 0) & (nso >= 0)
         if np.any(south):
             r, c = ns2[south], nso[south]
-            rows.extend([r, c, r, c]); cols.extend([c, r, r, c])
+            rows.extend([r, c, r, c])
+            cols.extend([c, r, r, c])
             vals.extend([np.full(len(r), -g_lat_y), np.full(len(c), -g_lat_y),
                          np.full(len(r), g_lat_y), np.full(len(c), g_lat_y)])
 
@@ -182,11 +190,13 @@ def build_thermal_system_vectorized(nx, ny, n_layers, cell_mm, gap_mm):
     for li in range(n_layers - 1):
         g_vert = k_die * cell_area / (gap_mm * 1e-3)
         both = layer_masks[li] & layer_masks[li + 1]
-        nu = node_idx[li]; nl = node_idx[li + 1]
+        nu = node_idx[li]
+        nl = node_idx[li + 1]
         valid = both & (nu >= 0) & (nl >= 0)
         if np.any(valid):
             u, l = nu[valid], nl[valid]
-            rows.extend([u, l, u, l]); cols.extend([u, l, l, u])
+            rows.extend([u, l, u, l])
+            cols.extend([u, l, l, u])
             vals.extend([np.full(len(u), g_vert), np.full(len(l), g_vert),
                          np.full(len(u), -g_vert), np.full(len(l), -g_vert)])
 
@@ -198,17 +208,21 @@ def build_thermal_system_vectorized(nx, ny, n_layers, cell_mm, gap_mm):
         if np.any(v):
             idx = np.flatnonzero(v)
             s = sn.ravel()[idx]
-            rows.append(s); cols.append(s); vals.append(np.full(len(s), h_cell))
+            rows.append(s)
+            cols.append(s)
+            vals.append(np.full(len(s), h_cell))
             rhs[s] += h_cell * t_amb
 
     from scipy.sparse import csr_matrix, diags
     from scipy.sparse.linalg import spsolve
 
-    Kr = np.concatenate(rows); Kc = np.concatenate(cols); Kv = np.concatenate(vals)
+    Kr = np.concatenate(rows)
+    Kc = np.concatenate(cols)
+    Kv = np.concatenate(vals)
     K = csr_matrix((Kv, (Kr, Kc)), shape=(n_nodes, n_nodes))
     K = K + diags(np.full(n_nodes, 1e-10), 0, shape=(n_nodes, n_nodes))
     rhs += 1e-10 * t_amb
-    sol = spsolve(K.tocsr(), rhs)
+    _ = spsolve(K.tocsr(), rhs)  # result discarded; the solve is the measurement
 
     elapsed = time.perf_counter() - t0
     return elapsed, n_nodes, K.nnz
@@ -249,7 +263,7 @@ for n_layers in matrix_layers_list:
         thick_m = 35e-6
         sigma = 5.8e7
 
-        def build_single(grid):
+        def build_single(grid, nx=nx, ny=ny, sigma=sigma, thick_m=thick_m, dx_m=dx_m, dy_m=dy_m):
             active = grid > 0
             n_active = int(active.sum())
             if n_active == 0:
@@ -261,7 +275,8 @@ for n_layers in matrix_layers_list:
             G = lil_matrix((n_active, n_active))
             for i in range(nx):
                 for j in range(ny):
-                    if not grid[i,j]: continue
+                    if not grid[i,j]:
+                        continue
                     cell = cta[i*ny+j]
                     g_self = 0.0
                     for di,dj,is_x in [(-1,0,True),(1,0,True),(0,-1,False),(0,1,False)]:
@@ -270,7 +285,8 @@ for n_layers in matrix_layers_list:
                             nb = cta[ni*ny+nj]
                             if nb>=0:
                                 ge = sigma*thick_m*(dy_m/dx_m) if is_x else sigma*thick_m*(dx_m/dy_m)
-                                g_self += ge; G[cell,nb] -= ge
+                                g_self += ge
+                                G[cell,nb] -= ge
                     G[cell,cell] = g_self
             return G.tocsr(), n_active, {int(k):int(v) for k,v in enumerate(cta) if v>=0}
 
@@ -280,7 +296,8 @@ for n_layers in matrix_layers_list:
             spans, blocks, total = [], [], 0
             for l in range(n_layers):
                 _, n, nm = build_single(grids[l])
-                spans.append((total, total+n, nm)); total += n
+                spans.append((total, total+n, nm))
+                total += n
             for l in range(n_layers):
                 G_l, _, _ = build_single(grids[l])
                 blocks.append(G_l)
@@ -292,7 +309,9 @@ for n_layers in matrix_layers_list:
             spans, blocks, total = [], [], 0
             for l in range(n_layers):
                 G_l, n, nm = build_single(grids[l])
-                spans.append((total, total+n, nm)); blocks.append(G_l); total += n
+                spans.append((total, total+n, nm))
+                blocks.append(G_l)
+                total += n
         new_t.append((time.perf_counter() - t0) / 3 * 1000)
 
     matrix_results_old[n_layers] = old_t
@@ -328,7 +347,11 @@ for n_polys in poly_counts:
     sp = [o/n for o,n in zip(old_t, new_t)]
     speedups.append(sp)
     labels.append(f'{n_polys} polys')
-bp = ax.boxplot(speedups, labels=labels, patch_artist=True)
+bp = ax.boxplot(speedups, patch_artist=True)
+# matplotlib >=3.9 renamed the boxplot `labels` kwarg to `tick_labels`;
+# set_xticks/set_xticklabels is stable across versions.
+ax.set_xticks(range(1, len(speedups) + 1))
+ax.set_xticklabels(labels)
 for patch, color in zip(bp['boxes'], COLORS[:len(poly_counts)]):
     patch.set_facecolor(color)
     patch.set_alpha(0.6)
@@ -341,7 +364,7 @@ ax.legend()
 plt.tight_layout()
 fig.savefig(os.path.join(OUT_DIR, 'mesher_benchmark.png'), dpi=150, bbox_inches='tight')
 plt.close()
-print(f"  Saved mesher_benchmark.png")
+print("  Saved mesher_benchmark.png")
 
 # --- Figure 2: Thermal solver benchmark ---
 fig, axes = plt.subplots(1, 2, figsize=(14, 5))
@@ -372,7 +395,7 @@ ax.set_yscale('log')
 plt.tight_layout()
 fig.savefig(os.path.join(OUT_DIR, 'thermal_benchmark.png'), dpi=150, bbox_inches='tight')
 plt.close()
-print(f"  Saved thermal_benchmark.png")
+print("  Saved thermal_benchmark.png")
 
 # --- Figure 3: Matrix assembly benchmark ---
 fig, axes = plt.subplots(1, 2, figsize=(14, 5))
@@ -408,7 +431,7 @@ ax.legend()
 plt.tight_layout()
 fig.savefig(os.path.join(OUT_DIR, 'matrix_benchmark.png'), dpi=150, bbox_inches='tight')
 plt.close()
-print(f"  Saved matrix_benchmark.png")
+print("  Saved matrix_benchmark.png")
 
 # --- Figure 4: Overall summary ---
 fig, ax = plt.subplots(figsize=(10, 6))
@@ -443,6 +466,6 @@ ax.set_xlim(0, max(speedups) * 1.2)
 plt.tight_layout()
 fig.savefig(os.path.join(OUT_DIR, 'overall_summary.png'), dpi=150, bbox_inches='tight')
 plt.close()
-print(f"  Saved overall_summary.png")
+print("  Saved overall_summary.png")
 
 print(f"\nAll graphs saved to {OUT_DIR}/")

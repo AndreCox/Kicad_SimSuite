@@ -21,7 +21,7 @@ class TestKicadPluginShell(unittest.TestCase):
     def test_base_tracks_pcbnew_availability(self):
         mod = _load()
         try:
-            import pcbnew  # noqa: F401
+            import pcbnew
         except ImportError:
             self.assertIs(mod._ActionPluginBase, object)
         else:

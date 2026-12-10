@@ -1,12 +1,13 @@
 import unittest
-import numpy as np
-from shapely.geometry import box, Polygon
 
+import numpy as np
+from shapely.geometry import Polygon, box
+
+from simsuite.core.board import LayerInfo
 from simsuite.pi.mesher import PIMesher
+from simsuite.pi.net_extractor import NetCopperLayer, NetExtraction
+from simsuite.pi.power_tree import PowerTreeDetector
 from simsuite.pi.solver import PISolver
-from simsuite.pi.net_extractor import NetExtraction, NetCopperLayer, NetExtractor
-from simsuite.pi.power_tree import PowerTreeDetector, PowerRail, SourceAssignment, LoadAssignment
-from simsuite.core.board import BoardData, LayerInfo
 
 
 def _make_mock_extraction(net_name: str = "VCC") -> NetExtraction:
@@ -95,14 +96,14 @@ class TestPIMesher(unittest.TestCase):
     def test_conductance_matrix_built(self):
         mesher = PIMesher(self.extraction, cell_size_mm=1.0)
         mesher.mesh()
-        G, n_active, node_map = mesher.build_conductance_matrix(source_layer=3)
+        G, n_active, _ = mesher.build_conductance_matrix(source_layer=3)
         self.assertGreater(n_active, 0)
         self.assertIsNotNone(G)
 
     def test_conductance_matrix_symmetric(self):
         mesher = PIMesher(self.extraction, cell_size_mm=1.0)
         mesher.mesh()
-        G, n_active, _ = mesher.build_conductance_matrix(source_layer=3)
+        G, _, _ = mesher.build_conductance_matrix(source_layer=3)
         diff = (G - G.T).multiply(1).sum()
         self.assertAlmostEqual(diff, 0, places=10)
 
@@ -121,8 +122,6 @@ class TestPISolver(unittest.TestCase):
         empty = NetCopperLayer(layer_id=3, name="F.Cu", thickness_mm=0.035, copper_polygon=Polygon())
         ext = NetExtraction(net_name="empty", layers=[empty])
         board = MockBoard()
-        from simsuite.pi.net_extractor import NetExtractor
-        net_extractor = NetExtractor(board)
 
         class FakeNetExtractor:
             def extract(self, name):
@@ -229,7 +228,6 @@ class TestPISolver(unittest.TestCase):
 
 class TestPowerTree(unittest.TestCase):
     def test_net_voltage_guess(self):
-        from simsuite.pi.power_tree import PowerTreeDetector
         self.assertEqual(PowerTreeDetector._guess_voltage("3V3"), 3.3)
         self.assertEqual(PowerTreeDetector._guess_voltage("VCC3V3"), 3.3)
         self.assertEqual(PowerTreeDetector._guess_voltage("5V"), 5.0)
@@ -273,8 +271,8 @@ class TestThermalSolver(unittest.TestCase):
         self.assertEqual(results.temperature_grid[3].shape, results.pi_results.voltage_grid[3].shape)
 
     def test_temperature_increases_resistance(self):
-        from simsuite.pi.thermal import PIThermalSolver
         from simsuite.pi.solver import PISolver
+        from simsuite.pi.thermal import PIThermalSolver
         extraction = _make_mock_extraction()
         board = MockBoard()
 

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import sys
-import logging
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -19,10 +18,10 @@ _SUITE_DIR = _THIS_FILE.parent.parent
 _VENDOR_PREFIX = _SUITE_DIR / "vendor" / "openems"
 
 _VENDOR_LIB_DIR = _VENDOR_PREFIX / "lib"
-_VENDOR_PYTHON: Optional[Path] = None  # resolved lazily
+_VENDOR_PYTHON: Path | None = None  # resolved lazily
 
 
-def _bindings_for(prefix: Path, py_version: tuple[int, int]) -> Optional[Path]:
+def _bindings_for(prefix: Path, py_version: tuple[int, int]) -> Path | None:
     """Return ``prefix/lib/python<maj>.<min>/site-packages`` when present.
 
     Cython bindings are ABI-tagged (cpython-3XX .so files): a directory
@@ -35,7 +34,7 @@ def _bindings_for(prefix: Path, py_version: tuple[int, int]) -> Optional[Path]:
     return sp if sp.is_dir() else None
 
 
-def _resolve_vendor_python() -> Optional[Path]:
+def _resolve_vendor_python() -> Path | None:
     """Find the vendor bundle's site-packages for the CURRENT interpreter.
 
     Exact ABI match only (see _bindings_for). An ABI-mismatched vendor
@@ -57,7 +56,7 @@ def _resolve_vendor_python() -> Optional[Path]:
 #  openEMS installation detection
 # ---------------------------------------------------------------------------
 
-def _detect_openems_python() -> Optional[str]:
+def _detect_openems_python() -> str | None:
     """Return the path to a Python interpreter that can `import openEMS`,
     or None if not found.
 
@@ -129,7 +128,7 @@ def _standard_prefixes() -> list[str]:
     ]
 
 
-def _detect_openems_prefix() -> Optional[str]:
+def _detect_openems_prefix() -> str | None:
     """Return the openEMS install prefix, or None.
 
     The vendor bundle takes precedence only when it is populated AND its
@@ -216,7 +215,6 @@ def configure_openems_env(prefix: str | Path) -> bool:
     Returns True if both packages import successfully.
     """
     prefix = Path(prefix)
-    env_dict = _build_env_for_subprocess(prefix)
 
     # Apply to *this* process
     lib_dir = str(prefix / "lib")
@@ -241,8 +239,8 @@ def configure_openems_env(prefix: str | Path) -> bool:
 
     # Verify
     try:
-        import openEMS  # noqa: F401
         import CSXCAD  # noqa: F401
+        import openEMS  # noqa: F401
         return True
     except ImportError:
         return False
@@ -253,8 +251,8 @@ class SimSuiteConfig:
 
     def __init__(self):
         # Detect prefix first (vendor-takes-precedence)
-        self.openems_prefix: Optional[str] = _detect_openems_prefix()
-        self.openems_python: Optional[str] = _detect_openems_python()
+        self.openems_prefix: str | None = _detect_openems_prefix()
+        self.openems_python: str | None = _detect_openems_python()
         self.openems_available: bool = self.openems_python is not None
 
         if not self.openems_available and self.openems_prefix:

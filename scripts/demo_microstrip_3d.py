@@ -47,8 +47,8 @@ def main(argv=None) -> int:
         return 0
 
     from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
-    from simsuite.si.stackup import StackupBuild, DielectricLayer
-    from simsuite.si.trace_extractor import TraceSegment, TraceNet
+    from simsuite.si.stackup import DielectricLayer, StackupBuild
+    from simsuite.si.trace_extractor import TraceNet, TraceSegment
 
     work = os.path.abspath(args.work_dir)
     sim_dir = os.path.join(work, 'run_msl')
@@ -110,9 +110,13 @@ def main(argv=None) -> int:
 
     # --- figures -----------------------------------------------------------
     from pathlib import Path
+
     from simsuite.em.field_reader import HDF5FieldReader
     from simsuite.em.field_visualizer_3d import (
-        ContextBox, load_peak_snapshot, render_isosurfaces, render_cut_plane,
+        ContextBox,
+        load_peak_snapshot,
+        render_cut_plane,
+        render_isosurfaces,
     )
 
     SIM = Path(sim_dir)

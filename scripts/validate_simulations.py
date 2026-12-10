@@ -3,20 +3,23 @@ Comprehensive simulation validation suite.
 Tests mathematical correctness of all PI/SI/EM modules.
 """
 import sys
+
 import numpy as np
-from shapely.geometry import box, Polygon
+import shapely as _shp
+from shapely.geometry import Polygon, box
+from shapely.ops import unary_union
 
 sys.path.insert(0, '.')  # allow running from repo root (matches verify_solver.py)
 
+from simsuite.core.board import LayerInfo
 from simsuite.pi.mesher import PIMesher
-from simsuite.pi.solver import PISolver, COPPER_CONDUCTIVITY_SM, COPPER_TEMP_COEFF, COPPER_REF_TEMP
-from simsuite.pi.net_extractor import NetExtraction, NetCopperLayer
-from simsuite.pi.thermal import PIThermalSolver
-from simsuite.si.stackup import build_stackup, DielectricLayer
-from simsuite.si.trace_extractor import TraceSegment, _check_parallel_coupling
-from simsuite.si.crosstalk import CrosstalkAnalyzer
-from simsuite.core.board import BoardData, LayerInfo
+from simsuite.pi.net_extractor import NetCopperLayer, NetExtraction
 from simsuite.pi.power_tree import PowerTreeDetector
+from simsuite.pi.solver import COPPER_CONDUCTIVITY_SM, COPPER_REF_TEMP, COPPER_TEMP_COEFF, PISolver
+from simsuite.pi.thermal import PIThermalSolver
+from simsuite.si.crosstalk import CrosstalkAnalyzer
+from simsuite.si.stackup import build_stackup
+from simsuite.si.trace_extractor import TraceSegment, _check_parallel_coupling
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -118,7 +121,6 @@ check(f"Node-count area {expected_area:.1f} mm2 (got {actual_area:.1f})",
       abs(actual_area - expected_area) < 0.5,
       f"expected {expected_area:.1f} (closed-region convention), got {actual_area:.1f}")
 # Half-weighted area must still recover the true polygon area:
-import shapely as _shp
 _xs, _ys = np.meshgrid(
     mesher.x0 + np.arange(mesher.nx) * mesher.dx_mm,
     mesher.y0 + np.arange(mesher.ny) * mesher.dy_mm, indexing='ij')
@@ -135,7 +137,6 @@ check(f"Half-weighted area ~ 100.0 mm2 (got {weighted_area:.1f})",
 
 # 1b. Multi-polygon
 print("\n  1b. Multi-polygon (two rectangles):")
-from shapely.ops import unary_union
 poly1 = box(0, 0, 5, 5)
 poly2 = box(7, 0, 12, 5)
 multi = unary_union([poly1, poly2])
@@ -380,16 +381,16 @@ check("VCC3V3 -> 3.3V", PowerTreeDetector._guess_voltage("VCC3V3") == 3.3)
 
 print("\n=== 11. CURRENT DENSITY & POWER DISSIPATION ===")
 
-check(f"Current density grids present", len(results.current_density) > 0)
-check(f"Power dissipation grids present", len(results.power_dissipation) > 0)
+check("Current density grids present", len(results.current_density) > 0)
+check("Power dissipation grids present", len(results.power_dissipation) > 0)
 
 if results.current_density:
-    j_grid = list(results.current_density.values())[0]
+    j_grid = next(iter(results.current_density.values()))
     check(f"J_max > 0 (got {j_grid.max():.2e} A/m2)", j_grid.max() > 0)
-    check(f"J has zeros (off-copper)", np.any(j_grid == 0))
+    check("J has zeros (off-copper)", np.any(j_grid == 0))
 
 if results.power_dissipation:
-    p_grid = list(results.power_dissipation.values())[0]
+    p_grid = next(iter(results.power_dissipation.values()))
     check(f"P_max > 0 (got {p_grid.max():.2e} W/m2)", p_grid.max() > 0)
 
 # ══════════════════════════════════════════════════════════════════════════════

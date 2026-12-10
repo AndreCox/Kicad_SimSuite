@@ -11,18 +11,19 @@ from __future__ import annotations
 
 import logging
 import threading
-import wx
-import numpy as np
 
-from simsuite.core.board import BoardData, NM_TO_MM
-from simsuite.si.trace_extractor import TraceExtractor, TraceNet
-from simsuite.si.stackup import build_stackup
-from simsuite.si.openems_bridge import OpenEMSProject, OpenEMSConfig
+import numpy as np
+import wx
+
 from simsuite.app.config import config as app_config
 from simsuite.app.field_calculator import (
-    SensorRegion, CurrentSensorResult,
+    SensorRegion,
     compute_b_field_from_current,
 )
+from simsuite.core.board import BoardData
+from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
+from simsuite.si.stackup import build_stackup
+from simsuite.si.trace_extractor import TraceExtractor
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +31,11 @@ logger = logging.getLogger(__name__)
 class EMSimulationPanel(wx.Panel):
     """Unified EM simulation setup + results panel."""
 
-    SIM_MODES = [
+    SIM_MODES = (
         "Trace Impedance / S-Parameters",
         "3D Field Solver (FDTD)",
         "Coreless Current Sensor",
-    ]
+    )
 
     def __init__(self, parent, plugin):
         super().__init__(parent)
@@ -141,7 +142,7 @@ class EMSimulationPanel(wx.Panel):
         self._log("EM Simulation Panel — ready.\n")
         if not app_config.openems_available:
             self._log("openEMS not detected. Analytical models available.\n")
-            self._log(f"  Install: export OPENEMS_PREFIX=<path>\n")
+            self._log("  Install: export OPENEMS_PREFIX=<path>\n")
 
     def _update_openems_indicator(self):
         if app_config.openems_available:
@@ -297,7 +298,7 @@ class EMSimulationPanel(wx.Panel):
             if result.touchstone_path:
                 wx.CallAfter(self._log, f"  Touchstone: {result.touchstone_path}\n")
         else:
-            wx.CallAfter(self._log, f"  Simulation failed.\n")
+            wx.CallAfter(self._log, "  Simulation failed.\n")
             if result.stderr:
                 wx.CallAfter(self._log, result.stderr[-1000:] + "\n")
 

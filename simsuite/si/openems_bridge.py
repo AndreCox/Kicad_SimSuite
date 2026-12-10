@@ -1,22 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
 import math
-import sys
-import textwrap
-import subprocess
-import tempfile
 import os
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
-from simsuite.core.board import BoardData
-from simsuite.si.stackup import build_stackup, StackupBuild, DielectricLayer
-from simsuite.si.trace_extractor import TraceSegment, TraceNet, CoupledPair
-
 # Import the global config singleton for subprocess env
 from simsuite.app.config import config as _app_config
+from simsuite.si.stackup import StackupBuild
+from simsuite.si.trace_extractor import TraceNet
 
 
 @dataclass
@@ -206,11 +203,12 @@ class OpenEMSProject:
         N-port matrix.
         """
         cfg = self._config
-        if excite_only is not None:
-            if not isinstance(excite_only, int) or not (1 <= excite_only <= len(self._ports)):
-                raise ValueError(
-                    f'excite_only={excite_only!r} out of range: project has '
-                    f'{len(self._ports)} port(s)')
+        if excite_only is not None and (
+                not isinstance(excite_only, int)
+                or not (1 <= excite_only <= len(self._ports))):
+            raise ValueError(
+                f'excite_only={excite_only!r} out of range: project has '
+                f'{len(self._ports)} port(s)')
         lines: list[str] = []
         _w = lines.append
 
@@ -222,7 +220,7 @@ class OpenEMSProject:
         _w('from openEMS.ports import LumpedPort, MSLPort')
         _w('')
         _w(f'sim_path = {sim_path!r}')
-        _w(f'os.makedirs(sim_path, exist_ok=True)')
+        _w('os.makedirs(sim_path, exist_ok=True)')
         _w('')
 
         _w('# FDTD solver')
@@ -295,7 +293,7 @@ class OpenEMSProject:
         # instead of the domain ending exactly at the trace plane.
         air_gap = max(4.0 * res, 1.0)
         z_air_top = z_mesh_top + air_gap
-        n_air = max(1, int(math.ceil(air_gap / res)))
+        n_air = max(1, math.ceil(air_gap / res))
         _w(f'for z in np.linspace({z_mesh_top:.3f}, {z_air_top:.3f}, {n_air + 1})[1:]:')
         _w('    mesh.AddLine("z", z)')
         _w('')
@@ -327,16 +325,14 @@ class OpenEMSProject:
         _w('')
 
         _w('# ----- Metals -----')
-        gnd_num = 0
         ref_traces = [t for t in self._traces if t.is_reference]
-        for t in ref_traces:
+        for gnd_num, t in enumerate(ref_traces):
             _w(f'gnd_{gnd_num} = CSX.AddMetal("gnd_{gnd_num}")')
             xs = [p[0] for p in t.points]
             ys = [p[1] for p in t.points]
             _w(f'gnd_{gnd_num}.AddBox('
                f'start=({min(xs):.3f}, {min(ys):.3f}, {t.z_mm:.4f}), '
                f'stop=({max(xs):.3f}, {max(ys):.3f}, {t.z_mm:.4f}), priority=10)')
-            gnd_num += 1
 
         sig_traces = [t for t in self._traces if not t.is_reference]
         trace_by_name: dict[str, SimulationTrace] = {t.net_name: t for t in sig_traces}
@@ -479,15 +475,15 @@ class OpenEMSProject:
             overs = max(1, int(cfg.dump_over_sampling))
             _w('# ----- Field dumps -----')
             _w('dump_e = CSX.AddDump("Efield")')
-            _w(f'dump_e.SetDumpType(0)')
-            _w(f'dump_e.SetDumpMode(0)')
+            _w('dump_e.SetDumpType(0)')
+            _w('dump_e.SetDumpMode(0)')
             _w(f'dump_e.SetFileType({ft})')
             _w(f'dump_e.SetOverSampling({overs})')
             _w(f'dump_e.AddBox(start=({x_min - pad:.2f}, {y_min - pad:.2f}, 0), '
                f'stop=({x_max + pad:.2f}, {y_max + pad:.2f}, {z_air_top:.4f}), priority=0)')
             _w('dump_h = CSX.AddDump("Hfield")')
-            _w(f'dump_h.SetDumpType(1)')
-            _w(f'dump_h.SetDumpMode(0)')
+            _w('dump_h.SetDumpType(1)')
+            _w('dump_h.SetDumpMode(0)')
             _w(f'dump_h.SetFileType({ft})')
             _w(f'dump_h.SetOverSampling({overs})')
             _w(f'dump_h.AddBox(start=({x_min - pad:.2f}, {y_min - pad:.2f}, 0), '
@@ -638,7 +634,7 @@ class OpenEMSProject:
             )
         touchstone = None
         sp = Path(sim_path)
-        for ext in ['.s%dp' % len(self._ports), '.s2p', '.s4p']:
+        for ext in [f'.s{len(self._ports)}p', '.s2p', '.s4p']:
             ts = sp / f'port{ext}'
             if ts.exists():
                 touchstone = str(ts)

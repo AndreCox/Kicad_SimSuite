@@ -13,12 +13,14 @@ def main() -> int:
     if sys.version_info[:2] != (3, 11):
         print(f"FAIL: expected CPython 3.11, got {sys.version_info[:2]}")
         return 1
-    from openEMS import openEMS  # noqa: F401
-    from CSXCAD import ContinuousStructure  # noqa: F401
-    from openEMS.ports import LumpedPort  # noqa: F401
-    from CSXCAD import CSXCAD  # noqa: F401
-    import numpy  # noqa: F401
     import h5py  # noqa: F401
+    import numpy  # noqa: F401
+    from CSXCAD import (
+        CSXCAD,  # noqa: F401
+        ContinuousStructure,
+    )
+    from openEMS import openEMS  # noqa: F401
+    from openEMS.ports import LumpedPort  # noqa: F401
     # Spot-check the master-API surface the bridge relies on.
     cs = ContinuousStructure()
     for attr in ("AddMetal", "AddExcitation", "AddLumpedElement",

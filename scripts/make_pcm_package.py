@@ -27,15 +27,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import zipfile
 from pathlib import Path
-
 
 # ---------------------------------------------------------------------------
 #  Configuration
@@ -85,15 +82,11 @@ def build_cpp(so_dir: Path, python_exe: str) -> Path:
         subprocess.run([str(c) if isinstance(c, Path) else c for c in cmd],
                        cwd=str(build_dir), check=True)
 
-    # Determine numpy include dir
-    import numpy  # noqa: F401 — just need .get_include()
-    import numpy as np  # noqa: F404
-    numpy_inc = np.get_include()
-
+    # (CMake probes the numpy include dir itself via PYTHON_EXECUTABLE)
     run(cmake, "..",
         f"-DPYTHON_EXECUTABLE={python_exe}",
         f"-DPython_EXECUTABLE={python_exe}",
-        f"-DCMAKE_BUILD_TYPE=Release")
+        "-DCMAKE_BUILD_TYPE=Release")
     run(cmake, "--build", ".", "--config", "Release")
 
     # Find the built .so.  Stale builds of other ABIs can accumulate in the

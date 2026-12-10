@@ -16,9 +16,9 @@ import unittest
 import numpy as np
 from shapely.geometry import box
 
-from simsuite.pi.solver import PISolver, COPPER_CONDUCTIVITY_SM
-from simsuite.pi.net_extractor import NetExtraction, NetCopperLayer
 from simsuite.core.board import LayerInfo
+from simsuite.pi.net_extractor import NetCopperLayer, NetExtraction
+from simsuite.pi.solver import COPPER_CONDUCTIVITY_SM, PISolver
 
 
 def _board(bounds=(0, 0, 10, 10)):
@@ -125,7 +125,7 @@ class TestSolverPhysics(unittest.TestCase):
         dy = solver.mesh.dy_mm * 1e-3
         ca = dx * dy
         p_total = 0.0
-        for lid, pg in r.power_dissipation.items():
+        for pg in r.power_dissipation.values():
             p_total += float(np.nansum(pg) * ca)
         v_i = abs(volts * r.source_currents[0])
         rel_err = abs(p_total - v_i) / v_i

@@ -4,14 +4,14 @@ import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse import diags as spdiags
+from scipy.sparse.linalg import LinearOperator, cg, spilu, spsolve
 from shapely.geometry import Point
-from scipy.sparse import lil_matrix, csr_matrix, diags as spdiags
-from scipy.sparse.linalg import spsolve, cg, spilu, LinearOperator
 
-from simsuite.pi.net_extractor import NetExtractor, NetExtraction
-from simsuite.pi.mesher import PIMesher
 from simsuite.core.board import BoardData
-
+from simsuite.pi.mesher import PIMesher
+from simsuite.pi.net_extractor import NetExtraction, NetExtractor
 
 # ---------------------------------------------------------------------------
 #  Physical constants
@@ -137,9 +137,9 @@ class PISolver:
                     for di in (-1, 0, 1):
                         for dj in (-1, 0, 1):
                             ni, nj = ci + di, cj + dj
-                            if 0 <= ni < self._mesh.nx and 0 <= nj < self._mesh.ny:
-                                if grid[ni, nj] > 0:
-                                    return layer.layer_id
+                            if (0 <= ni < self._mesh.nx and 0 <= nj < self._mesh.ny
+                                    and grid[ni, nj] > 0):
+                                return layer.layer_id
             return None
 
         # Build per-layer thickness lookup
@@ -397,7 +397,7 @@ class PISolver:
                 print(f"[SimSuite]   Source node: {n0} at {fixed_nodes[n0]:.3f} V")
                 print(f"[SimSuite]   Ground node: {n1} at {fixed_nodes[n1]:.3f} V")
                 if n0 == n1:
-                    print(f"[SimSuite]   WARNING: Source and ground are the SAME node!")
+                    print("[SimSuite]   WARNING: Source and ground are the SAME node!")
                 # Check connected components
                 try:
                     from scipy.sparse.csgraph import connected_components
@@ -416,7 +416,7 @@ class PISolver:
         col_cache: dict[int, np.ndarray] = {}
         for node_idx in fixed_nodes:
             col_cache[node_idx] = G[:, node_idx].toarray().flatten().copy()
-        for node_idx, node_voltage in fixed_nodes.items():
+        for node_idx in fixed_nodes:
             G[node_idx, :] = 0
             G[:, node_idx] = 0
             G[node_idx, node_idx] = 1
@@ -527,10 +527,11 @@ class PISolver:
 
         if v_max_sol > v_max_limit + tol:
             warnings.warn(f"Solution voltage {v_max_sol:.4f} exceeds max source limit {v_max_limit:.4f} V. "
-                          f"Clamping to [{v_min_limit}, {v_max_limit}].")
+                          f"Clamping to [{v_min_limit}, {v_max_limit}].", stacklevel=2)
             np.clip(solution, v_min_limit, v_max_limit, out=solution)
         elif v_min_sol < v_min_limit - tol:
-            warnings.warn(f"Solution voltage {v_min_sol:.4f} below min limit {v_min_limit:.4f} V. Clamping.")
+            warnings.warn(f"Solution voltage {v_min_sol:.4f} below min limit {v_min_limit:.4f} V. "
+                          f"Clamping.", stacklevel=2)
             np.clip(solution, v_min_limit, v_max_limit, out=solution)
 
         # Identify which connected components contain at least one fixed node (source/ground)
@@ -701,7 +702,7 @@ class PISolver:
             if abs(v) > 1e-12:
                 source_currents.append(I_k)
 
-        for node, amps in resolved_loads:
+        for _, amps in resolved_loads:
             load_currents.append(amps)
             i_total_load += amps
 

@@ -1,10 +1,10 @@
 [build-system]
 requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "kicad-simsuite"
-version = "0.4.3"
+version = "0.4.4"
 description = "PCB Simulation Suite for KiCad: DC IR Drop, Signal Integrity, and EM Field Analysis"
 readme = "README.md"
 license = {text = "MIT"}
@@ -85,6 +85,11 @@ ignore = [
     "E501",  # line length (handled by formatter)
     "B905",  # strict zip (too noisy for numpy code)
     "SIM108",  # ternary preference (subjective)
+    "RUF001",  # ambiguous unicode in strings — Ω/μ/°C/× are intentional in EDA code
+    "RUF002",  # ambiguous unicode in docstrings — same
+    "RUF003",  # ambiguous unicode in comments — same
+    "E741",  # ambiguous variable names — l/O/I are engineering conventions (current, origin)
+    "N806",  # uppercase physics/matrix names (G, K, V, I, X, Y…) are numerical-computing convention
 ]
 
 [tool.ruff.lint.isort]

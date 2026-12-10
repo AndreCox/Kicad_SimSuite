@@ -27,6 +27,7 @@ Skip policy: all tests skip cleanly when openEMS bindings are not
 installed (graceful-degradation rule from OVERNIGHT_MISSION.md).
 """
 import ast
+import itertools
 import os
 import sys
 import tempfile
@@ -38,7 +39,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
-from simsuite.si.stackup import StackupBuild, DielectricLayer
+from simsuite.si.stackup import DielectricLayer, StackupBuild
 from simsuite.si.trace_extractor import TraceNet, TraceSegment
 
 _IMPORT_CACHE = None
@@ -113,12 +114,14 @@ class _ScratchApi:
         set by CalcPort — detected from the ports module source."""
         if self._port_runtime_attrs is None:
             import re
+
             import openEMS.ports as ports_mod
             attrs = set()
             base = ports_mod.__file__
             if base and os.path.isfile(base):
-                attrs = set(re.findall(r'self\.([A-Za-z_]\w*)\s*=',
-                                       open(base).read()))
+                with open(base) as fh:
+                    attrs = set(re.findall(r'self\.([A-Za-z_]\w*)\s*=',
+                                           fh.read()))
             self._port_runtime_attrs = attrs
         return self._port_runtime_attrs
 
@@ -158,9 +161,7 @@ def _root_name_of(node):
     while True:
         if isinstance(node, ast.Name):
             return node.id
-        if isinstance(node, ast.Attribute):
-            node = node.value
-        elif isinstance(node, ast.Subscript):
+        if isinstance(node, (ast.Attribute, ast.Subscript)):
             node = node.value
         elif isinstance(node, ast.Call):
             node = node.func  # e.g. f(...) inside an expression
@@ -188,7 +189,7 @@ class TestGeneratedScriptApiConformance(unittest.TestCase):
         ns = {'__name__': '__simsuite_dry_run__'}
         try:
             exec(compile(prefix, '<generated-prefix>', 'exec'), ns)
-        except Exception as e:  # noqa: BLE001 — report any API mismatch
+        except Exception as e:
             self.fail(f'Generated script failed API dry-run before Run(): '
                       f'{type(e).__name__}: {e}')
         # Sanity: the dry run must have built the expected objects
@@ -262,10 +263,12 @@ class TestGeneratedScriptApiConformance(unittest.TestCase):
                     cand = base[:-3] + stem_ext[1] if base.endswith('.py') else base + stem_ext[1]
                 if os.path.isfile(cand):
                     src_files.append(cand)
-            found = any(
-                ('uf_ref' in open(p).read() and 'uf_inc' in open(p).read())
-                for p in src_files
-            )
+            def _has_uf(port_file):
+                with open(port_file) as fh:
+                    src = fh.read()
+                return 'uf_ref' in src and 'uf_inc' in src
+
+            found = any(_has_uf(p) for p in src_files)
             self.assertTrue(found,
                             'LumpedPort exposes neither uf_ref/uf_inc '
                             'attributes nor source documentation for them')
@@ -312,7 +315,7 @@ class TestMeshRefinementAndDumpWiring(unittest.TestCase):
             def __init__(self):
                 self.lines = {'x': [], 'y': [], 'z': []}
 
-            def AddLine(self, axis, value):
+            def AddLine(self, axis, value):  # noqa: N802 — mirrors openEMS CSXCAD API
                 self.lines[axis].append(float(value))
 
         grid = _Grid()
@@ -348,7 +351,7 @@ class TestMeshRefinementAndDumpWiring(unittest.TestCase):
         # Air gap = max(4*res, 1.0) = 2.0 mm above the highest metal.
         self.assertAlmostEqual(max(zs), 0.8 + 2.0, places=6)
         # No duplicate/near-duplicate lines (degenerate cells).
-        self.assertTrue(all(b - a > 1e-9 for a, b in zip(zs, zs[1:])),
+        self.assertTrue(all(b - a > 1e-9 for a, b in itertools.pairwise(zs)),
                         f'non-increasing z lines: {zs}')
 
     def test_dump_box_extends_into_air_gap(self):
@@ -583,7 +586,7 @@ class TestPortGeneration(unittest.TestCase):
             'stop=(13.0000, 2.4000, 0.8000), priority=10)', script)
 
     def test_interior_port_falls_back_to_lumpedport(self):
-        project, net = self._project([(1.0, 2.0), (3.0, 2.0), (5.0, 2.0)])
+        project, _ = self._project([(1.0, 2.0), (3.0, 2.0), (5.0, 2.0)])
         from simsuite.si.openems_bridge import SimulationPort
         project._ports.append(SimulationPort(1, 'MS', 3.0, 2.0, 50.0, True))
         script = project.generate_script('/tmp/x')

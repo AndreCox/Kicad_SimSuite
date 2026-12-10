@@ -8,6 +8,7 @@ happen lazily inside methods, after the first-run dependency bootstrap
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -43,10 +44,9 @@ class SimSuitePlugin:
     def _after_install(self, ok: bool, msg: str, missing: list) -> None:
         dlg, self._first_run_dlg = self._first_run_dlg, None
         if dlg is not None:
-            try:
+            # Suppress RuntimeError: the user may have already closed it.
+            with contextlib.suppress(RuntimeError):
                 dlg.Destroy()
-            except RuntimeError:
-                pass  # user already closed it
         if not ok:
             log.error("Dependency install failed: %s", msg)
             wx.MessageBox(

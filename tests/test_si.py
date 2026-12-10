@@ -1,20 +1,15 @@
-import unittest
-import sys
 import os
-import math
-import tempfile
-import numpy as np
+import sys
+import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from simsuite.si.stackup import StackupBuild, DielectricLayer, build_stackup
-from simsuite.si.trace_extractor import TraceExtractor, TraceSegment, TraceNet, CoupledPair, _check_parallel_coupling
+from simsuite.core.board import LayerInfo, NetInfo
+from simsuite.si.crosstalk import CrosstalkAnalyzer, CrosstalkResult
 from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
 from simsuite.si.s_param import SParamAnalyzer
-from simsuite.si.crosstalk import CrosstalkAnalyzer, CrosstalkResult
-
-from simsuite.core.board import BoardData, LayerInfo, NetInfo
-from tests.test_solver import MockBoard
+from simsuite.si.stackup import DielectricLayer, StackupBuild, build_stackup
+from simsuite.si.trace_extractor import TraceExtractor, TraceNet, TraceSegment, _check_parallel_coupling
 
 
 class _StackupBoard:
@@ -119,15 +114,24 @@ class TestTraceExtractor(unittest.TestCase):
     def test_coupled_pair_detection_no_coupling(self):
         a = TraceSegment('A', 3, (0, 0), (10, 0), 0.3, 10.0)
         b = TraceSegment('B', 3, (20, 0), (30, 0), 0.3, 10.0)
-        length, spacing, _ = _check_parallel_coupling(a, b, max_spacing_mm=3.0)
+        length, _, _ = _check_parallel_coupling(a, b, max_spacing_mm=3.0)
         self.assertEqual(length, 0)
 
     def test_coupled_pair_detection_perpendicular(self):
         # Perpendicular crossing → no parallel coupling
         a = TraceSegment('A', 3, (0, 0), (10, 0), 0.3, 10.0)
         b = TraceSegment('B', 3, (5, -5), (5, 5), 0.3, 10.0)
-        length, spacing, _ = _check_parallel_coupling(a, b, max_spacing_mm=3.0)
+        length, _, _ = _check_parallel_coupling(a, b, max_spacing_mm=3.0)
         self.assertEqual(length, 0)
+
+    def test_coupled_pair_projection_at_end_gives_half_length(self):
+        # b's start projects onto a's ENDPOINT: the ±alen/2 window clipped
+        # to [0, alen] yields half the segment. (Regression: swapped clamp
+        # constants once made coupling_length the full segment always.)
+        a = TraceSegment('A', 3, (0, 0), (10, 0), 0.3, 10.0)
+        b = TraceSegment('B', 3, (10, 0.5), (20, 0.5), 0.3, 10.0)
+        length, _, _ = _check_parallel_coupling(a, b, max_spacing_mm=3.0)
+        self.assertAlmostEqual(length, 5.0, places=4)
 
     def test_find_coupled_pairs(self):
         extractor = TraceExtractor(self.board)  # type: ignore

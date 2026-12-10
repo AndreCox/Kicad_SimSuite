@@ -1,4 +1,3 @@
-import sys
 import wx
 
 from simsuite.plugin import SimSuitePlugin

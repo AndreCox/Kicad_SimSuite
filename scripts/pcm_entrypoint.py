@@ -26,7 +26,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 try:
-    from simsuite.kicad_plugin import SimSuiteActionPlugin  # noqa: F401
+    from simsuite.kicad_plugin import SimSuiteActionPlugin
 
     SimSuiteActionPlugin().register()
 except Exception as _exc:  # imported outside KiCad — safe no-op

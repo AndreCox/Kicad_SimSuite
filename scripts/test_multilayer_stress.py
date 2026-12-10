@@ -2,15 +2,16 @@
 """Multi-layer stress test: random shapes, many vias, check for V > V_in."""
 
 import sys
+
 import numpy as np
-from shapely.geometry import box, Point
+from shapely.geometry import Point, box
 from shapely.ops import unary_union
 
 sys.path.insert(0, '.')
 
-from simsuite.pi.solver import PISolver
-from simsuite.pi.net_extractor import NetExtraction, NetCopperLayer
 from simsuite.core.board import LayerInfo
+from simsuite.pi.net_extractor import NetCopperLayer, NetExtraction
+from simsuite.pi.solver import PISolver
 
 
 class Board:
@@ -81,7 +82,7 @@ def run_test(name, zone_map, vias, sources, grounds=None, loads=None):
                  for vx, vy, vl in vias]
 
     copper_layers = [LayerInfo(f"L{lid}", lid, 0.035, True)
-                     for lid in zone_map.keys()]
+                     for lid in zone_map]
 
     board = Board(copper_layers, zone_map, vias_list)
     extractor = make_extractor(zone_map, vias_list)
@@ -150,7 +151,6 @@ if __name__ == '__main__':
 
     # Test 3: Different shapes per layer, via at edges of copper
     print("\n--- Test 3: Different shapes per layer ---")
-    from shapely.geometry import Polygon
     inner = box(4, 4, 11, 11)
     donut = outer.difference(inner)
     strip = box(0, 6, 15, 9)

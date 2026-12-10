@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import math
+from dataclasses import dataclass, field
 
-from simsuite.core.board import BoardData, NM_TO_MM
+from simsuite.core.board import NM_TO_MM, BoardData
 
 POWER_KEYWORDS = ['VCC', 'VDD', 'VSS', 'GND', '3V3', '5V', '1V8', 'VIN', 'V+', 'V-', 'AGND', 'AVCC', 'AVDD', 'PWR']
 
@@ -111,7 +111,7 @@ class TraceExtractor:
                     segs_b = [s for s in net_b.segments if s.layer_id == lid]
                     for sa in segs_a:
                         for sb in segs_b:
-                            coupling, spacing, proj = _check_parallel_coupling(
+                            coupling, spacing, _ = _check_parallel_coupling(
                                 sa, sb, max_spacing_mm
                             )
                             if coupling > 0:
@@ -147,14 +147,14 @@ def _check_parallel_coupling(
     proj = vec_to_b[0] * a_ux + vec_to_b[1] * a_uy
     proj = max(0, min(proj, alen))
 
-    cx = ax1 + proj * a_ux
-    cy = ay1 + proj * a_uy
-
     dist = _point_line_distance(bx1, by1, ax1, ay1, ax2, ay2)
     dist2 = _point_line_distance(bx2, by2, ax1, ay1, ax2, ay2)
 
-    coupling_start = max(0, min(proj - alen / 2, 0))
-    coupling_end = min(alen, max(proj + alen / 2, alen))
+    # Window of half-a-segment length around the projection point,
+    # clipped to [0, alen]. (Clamp constants were swapped once: the
+    # degenerate form always returned the full segment length.)
+    coupling_start = max(0.0, min(proj - alen / 2, alen))
+    coupling_end = min(alen, max(proj + alen / 2, 0.0))
     coupling_length = coupling_end - coupling_start
 
     min_dist = min(dist, dist2)

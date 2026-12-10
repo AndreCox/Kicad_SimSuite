@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import numpy as np
-from shapely.geometry import Polygon, MultiPolygon, Point, box as shapely_box
+from shapely.geometry import MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
-from simsuite.core.board import BoardData, NM_TO_MM
+from simsuite.core.board import NM_TO_MM, BoardData
 
 
 class PIExtractor:
@@ -74,9 +73,9 @@ class PIExtractor:
     def copper_at(self, x_mm: float, y_mm: float, layer_id: int) -> bool:
         pt = Point(x_mm, y_mm)
         for layer in self._copper_layers:
-            if layer.layer_id == layer_id and layer.copper_polygon:
-                if layer.copper_polygon.contains(pt) or layer.copper_polygon.touches(pt):
-                    return True
+            if (layer.layer_id == layer_id and layer.copper_polygon
+                    and (layer.copper_polygon.contains(pt) or layer.copper_polygon.touches(pt))):
+                return True
         return False
 
 

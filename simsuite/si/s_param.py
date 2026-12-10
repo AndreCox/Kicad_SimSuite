@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-import math
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -184,7 +183,6 @@ class SParamAnalyzer:
                 pb[i] = pb[i - 1] + (pulse[i - 1] + pulse[i]) / 2 * dt_ns
             eye_t = np.tile(np.linspace(0, ui_ns, 200), n_bits - 1)
             eye_v = np.tile(pb[:200], n_bits - 1)
-            v_hist, _ = np.histogram(eye_v, bins=50)
             thresh = np.percentile(eye_v, [5, 95])
             eye_h = thresh[1] - thresh[0]
             return EyeResult(

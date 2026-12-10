@@ -48,7 +48,7 @@ class WorkerDialog(wx.Dialog):
 
             try:
                 self._result = task(progress)
-            except Exception as e:  # noqa: BLE001 — surface any failure in the dialog
+            except Exception as e:
                 self._result = (False, f"{type(e).__name__}: {e}")
             finally:
                 self._done = True
@@ -63,7 +63,7 @@ class WorkerDialog(wx.Dialog):
             self._log.AppendText(line + "\n")
         if self._done:
             self._timer.Stop()
-            ok, message = self._result
+            _, message = self._result
             self._log.AppendText(("\n" if lines else "") + message + "\n")
             if self._ok_btn is not None:
                 self._ok_btn.Enable()

@@ -1,14 +1,24 @@
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 
 from simsuite.errors import (
-    SimSuiteError, SolverError, SolverConvergenceError,
-    ExtractionError, BoardDataError, ValidationError, SimulationConfigError,
+    BoardDataError,
+    ExtractionError,
+    SimSuiteError,
+    SimulationConfigError,
+    SolverConvergenceError,
+    SolverError,
+    ValidationError,
 )
 
 __all__ = [
+    'BoardDataError',
+    'ExtractionError',
+    'SimSuiteError',
     'SimSuitePlugin',
-    'SimSuiteError', 'SolverError', 'SolverConvergenceError',
-    'ExtractionError', 'BoardDataError', 'ValidationError', 'SimulationConfigError',
+    'SimulationConfigError',
+    'SolverConvergenceError',
+    'SolverError',
+    'ValidationError',
 ]
 
 # ---------------------------------------------------------------------------
@@ -28,6 +38,7 @@ __all__ = [
 import os as _os
 import sys as _sys
 from pathlib import Path as _Path
+
 
 def _bootstrap_vendor_openems() -> bool:
     """Add bundled vendor libs to sys.path / LD_LIBRARY_PATH if present.
@@ -71,8 +82,8 @@ def _bootstrap_vendor_openems() -> bool:
 
     # Verify
     try:
-        import openEMS  # noqa: F401
         import CSXCAD  # noqa: F401
+        import openEMS  # noqa: F401
         return True
     except ImportError:
         return False

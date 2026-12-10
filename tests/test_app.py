@@ -1,17 +1,17 @@
 """Tests for the app layer (config, field calculator)."""
 
-import sys
 import os
+import sys
 import unittest
+
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from simsuite.app.config import SimSuiteConfig, configure_openems_env
+from simsuite.app.config import SimSuiteConfig
 from simsuite.app.field_calculator import (
     SensorRegion,
     compute_b_field_from_current,
-    compute_b_field_fdtd,
     extract_field_slice,
 )
 
@@ -25,7 +25,7 @@ class TestConfig(unittest.TestCase):
 
     def test_detect_returns_something_or_none(self):
         # Should not crash even if openEMS not installed
-        from simsuite.app.config import _detect_openems_python, _detect_openems_prefix
+        from simsuite.app.config import _detect_openems_prefix, _detect_openems_python
         result = _detect_openems_python()
         self.assertTrue(result is None or isinstance(result, str))
         result = _detect_openems_prefix()

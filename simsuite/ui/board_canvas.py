@@ -1,22 +1,24 @@
 from __future__ import annotations
 
+import contextlib
+
 import matplotlib
+
 matplotlib.use('WXAgg')
 
 import matplotlib.pyplot as plt
+import numpy as np
+import wx
 from matplotlib.backends.backend_wxagg import FigureCanvasWxAgg
+from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.patches import Polygon as MplPolygon
-from matplotlib.lines import Line2D
-from matplotlib.collections import LineCollection
 from mpl_toolkits.axes_grid1 import make_axes_locatable
-import wx
-import numpy as np
 from scipy.ndimage import zoom as ndzoom
 
-from simsuite.core.board import BoardData, NM_TO_MM
-from simsuite.pi.power_tree import SourceAssignment, LoadAssignment
+from simsuite.core.board import NM_TO_MM, BoardData
 from simsuite.pi.mesher import PIMesher
+from simsuite.pi.power_tree import LoadAssignment, SourceAssignment
 from simsuite.ui.dialogs.value_prompt import ValuePromptDialog
 
 
@@ -164,24 +166,24 @@ class BoardCanvas(wx.Panel):
         # 1. Create output RGBA array filled with white
         # 2. Apply colormap ONLY to valid (non-NaN) cells
         # 3. Use the alpha_mask if available to provide anti-aliased edges
-        
+
         nan_mask = np.isnan(vgrid)
-        
+
         # Create output array pre-filled with white
         rgba = np.ones((*vgrid.shape, 4), dtype=np.float32)
         rgba[:, :] = [1.0, 1.0, 1.0, 1.0]  # White background
-        
+
         # Apply colormap ONLY to valid cells
         if (~nan_mask).any():
             cmap_obj = plt.get_cmap(cmap)
             norm = plt.Normalize(vmin=vmin, vmax=vmax)
-            
+
             # Normalize and colormap all data (including masked ones to avoid gaps)
             # but we'll use the mask to blend them.
             v_filled = np.nan_to_num(vgrid, nan=vmin)
             normalized = norm(v_filled)
             all_rgba = cmap_obj(normalized)
-            
+
             if alpha_mask is not None:
                 # Blend the heatmap color with the white background using the alpha_mask
                 # for smooth, anti-aliased "anti-jaggie" edges.
@@ -191,7 +193,7 @@ class BoardCanvas(wx.Panel):
             else:
                 # Fallback to hard masking
                 rgba[~nan_mask] = all_rgba[~nan_mask]
-        
+
         # Transpose spatial dimensions but keep RGBA channel at end: (ny, nx, 4)
         display_rgba = rgba.transpose(1, 0, 2)
 
@@ -214,10 +216,8 @@ class BoardCanvas(wx.Panel):
 
         # Use a dedicated colorbar axis so the main axes never shrinks
         if self._colorbar is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._colorbar.ax.remove()
-            except Exception:
-                pass
             self._colorbar = None
         divider = make_axes_locatable(self._ax)
         cax = divider.append_axes("right", size="5%", pad=0.05)
@@ -230,7 +230,7 @@ class BoardCanvas(wx.Panel):
             self._colorbar.update_ticks()
         except Exception:
             pass
- 
+
         self._hide_copper_visuals()
         self._canvas.draw_idle()
 
@@ -295,32 +295,32 @@ class BoardCanvas(wx.Panel):
         # for the mask as well, allowing for anti-aliased edges.
         if upsample_target > 0 and max(nx, ny) < upsample_target:
             zoom_factor = upsample_target / max(nx, ny)
-            
+
             # Create a mask for valid copper (1.0 = copper, 0.0 = empty)
             mask_float = np.where(np.isnan(voltage_grid), 0.0, 1.0)
-            
-            # Fill NaNs with a neutral value (vmin) to prevent NaN bleed during 
+
+            # Fill NaNs with a neutral value (vmin) to prevent NaN bleed during
             # high-order interpolation.
             data_filled = voltage_grid.copy()
             data_filled[np.isnan(voltage_grid)] = vmin
-            
+
             # Zoom the data using cubic interpolation for maximum smoothness.
             v_zoomed = ndzoom(data_filled, zoom_factor, order=3)
-            
+
             # Zoom the mask using bilinear interpolation (order 1) to create
             # anti-aliased (alpha-blended) edges.
             m_zoomed = ndzoom(mask_float, zoom_factor, order=1)
-            
+
             # Clip mask to [0, 1] range
             m_zoomed = np.clip(m_zoomed, 0.0, 1.0)
-            
+
             # Use the mask as an alpha channel or to blend with NaN.
             # We return the raw data and the alpha mask combined if possible,
             # but prepare_grid returns a single grid. We'll store the alpha mask
             # in the NaN values by using a threshold, but the real jaggie fix
             # happens in show_heatmap where we'll now use this float mask.
             v_zoomed[m_zoomed < 0.01] = np.nan
-            
+
             # Attach the actual float mask as an attribute to the array
             # so show_heatmap can use it for sub-pixel transparency.
             # We use a dictionary to store this because ndarray doesn't allow random setattr.
@@ -333,24 +333,24 @@ class BoardCanvas(wx.Panel):
         x0, y0 = mesh.x0, mesh.y0
         dx, dy = mesh.dx_mm, mesh.dy_mm
         nx, ny = mesh.nx, mesh.ny
-        
+
         # Calculate full grid extent (matching imshow extent)
         x_left = x0 - dx/2
         x_right = x0 + nx*dx - dx/2
         y_top_edge = y0 - dy/2
         y_bot_edge = y0 + ny*dy - dy/2
-        
+
         lines = []
         # Draw vertical lines at cell edges
         for i in range(0, nx + 1, every_n):
             x = x0 - dx/2 + i * dx
             lines.append([(x, y_top_edge), (x, y_bot_edge)])
-            
+
         # Draw horizontal lines at cell edges
         for j in range(0, ny + 1, every_n):
             y = y0 - dy/2 + j * dy
             lines.append([(x_left, y), (x_right, y)])
-            
+
         if lines:
             lc = LineCollection(lines, color='#555555', linewidths=0.3, alpha=0.35, zorder=5)
             self._ax.add_collection(lc)
@@ -359,10 +359,8 @@ class BoardCanvas(wx.Panel):
 
     def hide_grid(self):
         for a in self._grid_artists:
-            try:
+            with contextlib.suppress(Exception):
                 a.remove()
-            except Exception:
-                pass
         self._grid_artists.clear()
         self._canvas.draw_idle()
 
@@ -387,16 +385,12 @@ class BoardCanvas(wx.Panel):
         self._show_copper_visuals()
         self.hide_grid()
         if self._colorbar is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._colorbar.ax.remove()
-            except Exception:
-                pass
             self._colorbar = None
         if self._heatmap_artist is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._heatmap_artist.remove()
-            except Exception:
-                pass
             self._heatmap_artist = None
         self._mesh = None
         # Reset axes position to fill the figure (undo any divider append_axes)
@@ -543,10 +537,8 @@ class BoardCanvas(wx.Panel):
             try:
                 a.remove()
             except (ValueError, AttributeError, NotImplementedError):
-                try:
+                with contextlib.suppress(Exception):
                     a.set_visible(False)
-                except Exception:
-                    pass
         self._marker_artists.clear()
 
         for src in self._sources:

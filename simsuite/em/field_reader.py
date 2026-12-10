@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
-import struct
+
 import numpy as np
 
 # openEMS field dump types -> short names (shared by FieldData and the readers).
@@ -147,7 +146,6 @@ class VTKFieldReader:
     def read_field(self) -> FieldData:
         if self._reader is None:
             raise RuntimeError('No file loaded')
-        import vtkmodules.util.numpy_support as np_support
         from vtkmodules.util.numpy_support import vtk_to_numpy
 
         grid = self._reader.GetOutput()

@@ -19,6 +19,7 @@ the ``SIMSUITE_DEPS_DIR`` environment variable for testing):
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import logging
@@ -296,7 +297,7 @@ def _probe_interpreter(exe: str) -> tuple[int, int] | None:
 
 def _probe_pip(pip_cmd: list[str]) -> bool:
     try:
-        out = subprocess.run(pip_cmd + ["--version"], capture_output=True,
+        out = subprocess.run([*pip_cmd, "--version"], capture_output=True,
                              text=True, timeout=_PROBE_TIMEOUT_S)
         return out.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -306,13 +307,11 @@ def _probe_pip(pip_cmd: list[str]) -> bool:
 def _ensurepip(pip_cmd: list[str]) -> None:
     """Best-effort `ensurepip --upgrade --default-pip` for stripped Pythons."""
     exe = pip_cmd[0]
-    try:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(
             [exe, "-m", "ensurepip", "--upgrade", "--default-pip"],
             capture_output=True, timeout=300,
         )
-    except (OSError, subprocess.SubprocessError):
-        pass
 
 
 def _pip_command() -> list[str] | None:
@@ -389,7 +388,8 @@ def install_missing(
         progress(f"Using interpreter: {pip_cmd[0]}")
         progress(f"Installing into: {target}")
 
-    cmd = pip_cmd + [
+    cmd = [
+        *pip_cmd,
         "install",
         "--target", str(target),
         "--upgrade",

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import matplotlib
+
 matplotlib.use('WXAgg')
 
 import matplotlib.pyplot as plt
+import numpy as np
+import wx
 from matplotlib.backends.backend_wxagg import FigureCanvasWxAgg
 from matplotlib.figure import Figure
-import wx
-import numpy as np
 
 from .solver import PISolver
 
@@ -37,23 +38,23 @@ class PIVisualizer:
             vmin -= 0.01
 
         nan_mask = np.isnan(vgrid)
-        
+
         # Create output array pre-filled with white
         rgba = np.ones((*vgrid.shape, 4), dtype=np.float32)
         rgba[:, :] = [1.0, 1.0, 1.0, 1.0]  # White background
-        
+
         # Apply colormap ONLY to valid cells
         if (~nan_mask).any():
             cmap_obj = plt.get_cmap('jet')
             norm = plt.Normalize(vmin=vmin, vmax=vmax)
-            
+
             # Normalize and colormap only valid data
             valid_normalized = norm(vgrid[~nan_mask])
             valid_rgba = cmap_obj(valid_normalized)
-            
+
             # Place colored cells into output array
             rgba[~nan_mask] = valid_rgba
-        
+
         # Transpose spatial dimensions but keep RGBA channel at end: (ny, nx, 4)
         display_rgba = rgba.transpose(1, 0, 2)
 
@@ -68,14 +69,14 @@ class PIVisualizer:
         ax.set_xlabel("X (cells)")
         ax.set_ylabel("Y (cells)")
 
-        cbar = fig.colorbar(im, ax=ax, label="Voltage (V)")
+        fig.colorbar(im, ax=ax, label="Voltage (V)")
 
         frame = wx.Frame(
             None,
             title=f"KiCad SimSuite — IR Drop Heatmap (Layer {layer_id})",
             size=(700, 550),
         )
-        canvas = FigureCanvasWxAgg(frame, -1, fig)
+        FigureCanvasWxAgg(frame, -1, fig)
         frame.Show()
 
     def show_current_density(self):
@@ -95,23 +96,23 @@ class PIVisualizer:
             jmax = 1
 
         nan_mask = np.isnan(jgrid)
-        
+
         # Create output array pre-filled with white
         rgba = np.ones((*jgrid.shape, 4), dtype=np.float32)
         rgba[:, :] = [1.0, 1.0, 1.0, 1.0]  # White background
-        
+
         # Apply colormap ONLY to valid cells
         if (~nan_mask).any():
             cmap_obj = plt.get_cmap('hot')
             norm = plt.Normalize(vmin=0, vmax=jmax)
-            
+
             # Normalize and colormap only valid data
             valid_normalized = norm(jgrid[~nan_mask])
             valid_rgba = cmap_obj(valid_normalized)
-            
+
             # Place colored cells into output array
             rgba[~nan_mask] = valid_rgba
-        
+
         # Transpose spatial dimensions but keep RGBA channel at end: (ny, nx, 4)
         display_rgba = rgba.transpose(1, 0, 2)
 
@@ -132,5 +133,5 @@ class PIVisualizer:
             title="KiCad SimSuite — Current Density",
             size=(700, 550),
         )
-        canvas = FigureCanvasWxAgg(frame, -1, fig)
+        FigureCanvasWxAgg(frame, -1, fig)
         frame.Show()

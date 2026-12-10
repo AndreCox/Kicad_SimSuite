@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import numpy as np
-from shapely.geometry import Point
-from shapely import prepared as shapely_prepared
-from scipy.sparse import lil_matrix, csr_matrix, block_diag
+from scipy.sparse import block_diag, csr_matrix, lil_matrix
 
-from .net_extractor import NetExtraction, VIA_RESISTANCE_OHMS
+from .net_extractor import VIA_RESISTANCE_OHMS, NetExtraction
 
 # Physical constants
 COPPER_CONDUCTIVITY_SM = 5.8e7      # σ₀ at 20 °C  [S/m]
@@ -191,7 +189,6 @@ class PIMesher:
         # Try native fast builder
         try:
             from simsuite.pi.native import fast_build_conductance_single
-            import numpy as np
             # Build boolean grid: True where copper exists
             grid_bool = grid > 0
             G, n_active, cell_to_active = fast_build_conductance_single(
@@ -208,7 +205,6 @@ class PIMesher:
     def _build_conductance_python(self, grid, dx, dy, thick, temp_grid):
         """Pure-Python conductance matrix fallback."""
         nx, ny = self._nx, self._ny
-        sigma = self.COPPER_CONDUCTIVITY
 
         # --- Neumann-boundary link weights (truncated control volumes) ---
         # A node on a straight copper edge has its control volume truncated:
@@ -334,6 +330,10 @@ class PIMesher:
         r_via = VIA_RESISTANCE_OHMS
 
         layer_set = set(layer_ids)
+        # Pre-build a lid -> span index map to avoid O(n) .index() per via.
+        # Hoisted out of the via loop and bound as a default arg so the
+        # per-via closure never late-binds a loop variable (B023).
+        lid_to_span = {lid: idx for idx, lid in enumerate(layer_ids)}
         n_vias_added = 0
         n_vias_skipped = 0
         for via in self._extraction.vias:
@@ -346,11 +346,8 @@ class PIMesher:
             n_seg = len(layers) - 1
             g_via = n_seg / r_via if r_via > 0 else 1e6
 
-            # Pre-build a lid -> span index map to avoid O(n) .index() per via
-            lid_to_span = {lid: idx for idx, lid in enumerate(layer_ids)}
-
-            def _node_on_layer(lid, ci, cj):
-                span = layer_spans[lid_to_span[lid]]
+            def _node_on_layer(lid, ci, cj, _l2s=lid_to_span, _spans=layer_spans):
+                span = _spans[_l2s[lid]]
                 span_start, span_nm = span[0], span[2]
                 # Fast path: exact cell first, then Chebyshev rings 1-2.
                 # Ring order matters — scanning the 5x5 box from its corner

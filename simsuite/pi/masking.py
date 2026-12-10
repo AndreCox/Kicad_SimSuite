@@ -40,8 +40,8 @@ def copper_mask(nx: int, ny: int, x0: float, y0: float,
     Node positions: x_i = x0 + i*dx (i in [0, nx-1]), likewise for y.
     Returns a bool array shaped (nx, ny).
     """
-    from matplotlib.path import Path as MplPath
     import shapely as _shp
+    from matplotlib.path import Path as MplPath
 
     xs = np.linspace(x0, x0 + (nx - 1) * dx, nx)
     ys = np.linspace(y0, y0 + (ny - 1) * dy, ny)

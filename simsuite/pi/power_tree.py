@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
 
 from simsuite.core.board import BoardData
-
 
 NET_VOLTAGE_HINTS: dict[str, float] = {
     '3V3': 3.3, '3.3V': 3.3, 'VCC3V3': 3.3, '+3.3V': 3.3,

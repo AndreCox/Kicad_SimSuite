@@ -1,16 +1,16 @@
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.sparse import lil_matrix, csr_matrix, diags
-from scipy.sparse.linalg import spsolve, cg, spilu, LinearOperator
+from scipy.sparse import csr_matrix, diags, lil_matrix
+from scipy.sparse.linalg import LinearOperator, cg, spilu, spsolve
 
-from simsuite.core.board import BoardData
-from simsuite.pi.net_extractor import NetExtractor
-from simsuite.pi.solver import PISolver, PIResults, COPPER_CONDUCTIVITY_SM, COPPER_TEMP_COEFF, COPPER_REF_TEMP
+from simsuite.core.board import BoardData, LayerInfo
 from simsuite.pi.mesher import PIMesher
-from simsuite.core.board import LayerInfo
+from simsuite.pi.net_extractor import NetExtractor
+from simsuite.pi.solver import COPPER_REF_TEMP, COPPER_TEMP_COEFF, PIResults, PISolver
 
 # ---------------------------------------------------------------------------
 #  Physical constants — thermal
@@ -195,7 +195,7 @@ class PIThermalSolver:
         t_all: list[float] = []
         power_all: dict[int, np.ndarray] = {}
         if final_results is not None and temp_grid is not None:
-            for lid, tg in temp_grid.items():
+            for tg in temp_grid.values():
                 valid = tg[~np.isnan(tg)]
                 if len(valid) > 0:
                     t_all.extend(valid.tolist())
@@ -363,11 +363,19 @@ class PIThermalSolver:
                 r_e = n_same[east_valid]
                 c_e = n_east[east_valid]
                 # Diagonal self
-                rows.append(r_e); cols.append(c_e); vals.append(np.full(len(r_e), -g_lat_x))
-                rows.append(c_e); cols.append(r_e); vals.append(np.full(len(c_e), -g_lat_x))
+                rows.append(r_e)
+                cols.append(c_e)
+                vals.append(np.full(len(r_e), -g_lat_x))
+                rows.append(c_e)
+                cols.append(r_e)
+                vals.append(np.full(len(c_e), -g_lat_x))
                 # Off-diagonal
-                rows.append(r_e); cols.append(r_e); vals.append(np.full(len(r_e), g_lat_x))
-                rows.append(c_e); cols.append(c_e); vals.append(np.full(len(c_e), g_lat_x))
+                rows.append(r_e)
+                cols.append(r_e)
+                vals.append(np.full(len(r_e), g_lat_x))
+                rows.append(c_e)
+                cols.append(c_e)
+                vals.append(np.full(len(c_e), g_lat_x))
 
             # South neighbors: cell (i,j) connected to (i+1,j)
             south_valid = mask[:-1, :] & mask[1:, :]
@@ -378,16 +386,24 @@ class PIThermalSolver:
             if np.any(south_valid):
                 r_s = n_same_s[south_valid]
                 c_s = n_south[south_valid]
-                rows.append(r_s); cols.append(c_s); vals.append(np.full(len(r_s), -g_lat_y))
-                rows.append(c_s); cols.append(r_s); vals.append(np.full(len(c_s), -g_lat_y))
-                rows.append(r_s); cols.append(r_s); vals.append(np.full(len(r_s), g_lat_y))
-                rows.append(c_s); cols.append(c_s); vals.append(np.full(len(c_s), g_lat_y))
+                rows.append(r_s)
+                cols.append(c_s)
+                vals.append(np.full(len(r_s), -g_lat_y))
+                rows.append(c_s)
+                cols.append(r_s)
+                vals.append(np.full(len(c_s), -g_lat_y))
+                rows.append(r_s)
+                cols.append(r_s)
+                vals.append(np.full(len(r_s), g_lat_y))
+                rows.append(c_s)
+                cols.append(c_s)
+                vals.append(np.full(len(c_s), g_lat_y))
 
             # Power dissipation (diagonal RHS contribution)
             pg = power_grids[lid]
             pg_cells = pg * cell_area  # (nx, ny)
             li_idx = np.flatnonzero(mask & active_mask)
-            li_nodes = nindex_flat = node_index[li].ravel()
+            li_nodes = node_index[li].ravel()
             active_nodes = li_nodes[li_idx]
             valid = active_nodes >= 0
             if np.any(valid):
@@ -414,18 +430,24 @@ class PIThermalSolver:
                 nl = n_lower[valid]
                 n_pairs = len(nu)
                 # 4 triplet entries per pair
-                rows.append(nu); cols.append(nu); vals.append(np.full(n_pairs, g_vert))
-                rows.append(nl); cols.append(nl); vals.append(np.full(n_pairs, g_vert))
-                rows.append(nu); cols.append(nl); vals.append(np.full(n_pairs, -g_vert))
-                rows.append(nl); cols.append(nu); vals.append(np.full(n_pairs, -g_vert))
+                rows.append(nu)
+                cols.append(nu)
+                vals.append(np.full(n_pairs, g_vert))
+                rows.append(nl)
+                cols.append(nl)
+                vals.append(np.full(n_pairs, g_vert))
+                rows.append(nu)
+                cols.append(nl)
+                vals.append(np.full(n_pairs, -g_vert))
+                rows.append(nl)
+                cols.append(nu)
+                vals.append(np.full(n_pairs, -g_vert))
 
         # -- Via thermal shorts --
         extraction = None
         if self._iterations:
-            try:
+            with contextlib.suppress(Exception):
                 extraction = self._extractor.extract(self._iterations[-1].net_name)
-            except Exception:
-                pass
 
         if extraction:
             via_cells: set[tuple[int, int]] = set()
@@ -480,7 +502,9 @@ class PIThermalSolver:
             if np.any(valid):
                 idx = np.flatnonzero(valid)
                 sn = surf_nodes.ravel()[idx]
-                rows.append(sn); cols.append(sn); vals.append(np.full(len(sn), h_cell))
+                rows.append(sn)
+                cols.append(sn)
+                vals.append(np.full(len(sn), h_cell))
                 rhs[sn] += h_cell * t_amb
 
         # -----------------------------------------------------------------
@@ -511,6 +535,9 @@ class PIThermalSolver:
                 M = diags(1.0 / K_csr.diagonal(), 0, shape=(n_nodes, n_nodes))
                 solver_method = 'cg_jacobi'
             solution, info = cg(K_csr, rhs, M=M, atol=1e-10, maxiter=10000)
+            if info != 0:
+                print(f"[SimSuite] WARNING: thermal CG ({solver_method}) did not "
+                      f"converge (info={info}); temperatures may be inaccurate")
 
         # -----------------------------------------------------------------
         #  Map solution back to per-layer grids

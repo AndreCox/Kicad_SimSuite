@@ -9,18 +9,18 @@ Tests that multi-layer thermal coupling works correctly:
   5. Single-layer behavior is preserved (no regression)
 """
 
-import sys
 import os
+import sys
 import unittest
+
 import numpy as np
 from shapely.geometry import box
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from simsuite.core.board import BoardData, LayerInfo
-from simsuite.pi.net_extractor import NetExtraction, NetCopperLayer
-from simsuite.pi.thermal import PIThermalSolver, FR4_THERMAL_COND
-
+from simsuite.core.board import LayerInfo
+from simsuite.pi.net_extractor import NetCopperLayer, NetExtraction
+from simsuite.pi.thermal import PIThermalSolver
 
 # ---------------------------------------------------------------------------
 #  Test fixtures
@@ -79,7 +79,7 @@ class MockBoardMultiLayer:
 def _make_extraction(n_layers: int = 6, net_name: str = "VCC",
                      board_size: float = 50.0):
     """Create an n-layer extraction where each layer has the same copper polygon.
-    
+
     board_size: width/height of the copper polygon in mm (default 50mm).
     Larger boards have more copper area → more realistic current/temperature.
     """

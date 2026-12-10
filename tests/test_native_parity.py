@@ -49,8 +49,9 @@ class TestMeshParity(unittest.TestCase):
     """Native rasterizer must match masking.copper_mask node-for-node."""
 
     def _compare(self, polygon, nx, ny, x0=0.0, y0=0.0, dx_mm=0.25, dy_mm=0.25):
-        from simsuite.pi.native import _fast_solver as nf, _shapely_to_mpdata
         from simsuite.pi.masking import copper_mask
+        from simsuite.pi.native import _fast_solver as nf
+        from simsuite.pi.native import _shapely_to_mpdata
         grid = nf.mesh_point_in_polygon(
             nx, ny, x0, y0, dx_mm, dy_mm, _shapely_to_mpdata(polygon))
         ref = copper_mask(nx, ny, x0, y0, dx_mm, dy_mm, polygon)
@@ -90,8 +91,8 @@ class TestAssemblyParity(unittest.TestCase):
     """Native conductance builder must match the Python fallback exactly."""
 
     def _compare(self, grid, temp=None):
-        from simsuite.pi.native import _fast_solver as nf
         from simsuite.pi.native import _build_conductance_single_python
+        from simsuite.pi.native import _fast_solver as nf
         res = nf.build_conductance_matrix_single(
             grid.astype(bool), DX, DY, THICK, SIGMA, temp)
         G_cpp = np.zeros((res.n_active, res.n_active))

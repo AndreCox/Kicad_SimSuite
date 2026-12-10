@@ -89,7 +89,7 @@ class TestLoadPeakSnapshot:
         p = tmp_path / 'empty.h5'
         with h5py.File(p, 'w') as f:
             f.create_group('/Mesh')
-            td = f.create_group('/FieldData/TD')  # no datasets
+            f.create_group('/FieldData/TD')  # no datasets
         with pytest.raises(ValueError, match='No field data'):
             load_peak_snapshot(p)
 
@@ -123,7 +123,7 @@ class TestRenderCutPlane:
 
 class TestRenderIsosurfaces:
     def test_writes_png(self, tmp_path):
-        vtk = pytest.importorskip('vtk')
+        pytest.importorskip('vtk')
         fd = _synthetic_field(nx=12, ny=10, nz=8)
         out = tmp_path / 'iso.png'
         ctx = [ContextBox('box', (-5, 5, -4, 4, 0, 2), opacity=0.1)]
@@ -131,14 +131,14 @@ class TestRenderIsosurfaces:
         assert p.exists() and p.stat().st_size > 1000
 
     def test_zero_field_raises(self, tmp_path):
-        vtk = pytest.importorskip('vtk')
+        pytest.importorskip('vtk')
         fd = _synthetic_field()
         fd.field_values = np.zeros_like(fd.field_values)
         with pytest.raises(ValueError, match='zero everywhere'):
             render_isosurfaces(fd, tmp_path / 'iso.png')
 
     def test_boundary_mask_partial_renders(self, tmp_path):
-        vtk = pytest.importorskip('vtk')
+        pytest.importorskip('vtk')
         fd = _synthetic_field(nx=12, ny=10, nz=8)
         out = tmp_path / 'iso_masked.png'
         p = render_isosurfaces(fd, out, boundary_mask_cells=1,
@@ -146,7 +146,7 @@ class TestRenderIsosurfaces:
         assert p.exists() and p.stat().st_size > 1000
 
     def test_boundary_mask_removes_shell_only_field(self, tmp_path):
-        vtk = pytest.importorskip('vtk')
+        pytest.importorskip('vtk')
         fd = _synthetic_field(nx=12, ny=10, nz=8)
         fd.field_values = np.zeros_like(fd.field_values)
         fd.field_values[0, 0, 0, 0] = 2.0   # corner node: inside the shell

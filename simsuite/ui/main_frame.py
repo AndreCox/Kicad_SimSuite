@@ -1,9 +1,9 @@
 import wx
 import wx.lib.agw.aui as aui
 
+from simsuite.ui.em_sim_panel import EMSimulationPanel
 from simsuite.ui.pi_panel import PIPanel
 from simsuite.ui.si_panel import SIPanel
-from simsuite.ui.em_sim_panel import EMSimulationPanel
 
 
 class SimSuiteFrame(wx.Frame):
