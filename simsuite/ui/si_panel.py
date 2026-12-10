@@ -158,7 +158,8 @@ class SIPanel(wx.Panel):
             return
         self._log.AppendText('\n=== Analytical Crosstalk Analysis ===\n')
         self._log.AppendText(
-            '(order-of-magnitude estimate — empirical coefficients, not '
+            '(Hammerstad–Jensen coupled-line impedances + Simonovich '
+            'NEXT/FEXT saturation — engineering estimate, not '
             'field-solver accuracy; see docs/accuracy-audit.md)\n'
         )
         stackup = build_stackup(self._board) if self._board else None

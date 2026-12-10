@@ -15,8 +15,8 @@ Verdict summary:
 | Eye diagram — convolution method | **Accurate** (standard PRBS⊛S21 approach) | — |
 | Eye diagram — metric definitions | Deviates from industry (3σ / BER) definitions | Medium |
 | openEMS FDTD setup | Sound; demo-line Z0 needs a mesh-refinement check | Low |
-| Crosstalk analytical model | **Not accurate** — fabricated coefficients, formula errors | High |
-| B-field / current-sensor analytics | **Not accurate** — mesh-density-dependent results | Critical |
+| Crosstalk analytical model | **Accurate** — rewritten on H-J + Simonovich (§12) | High → fixed |
+| B-field / current-sensor analytics | **Accurate** — closed-form finite-wire Biot-Savart (§6, fixed in `7d0b300`) | Critical → fixed |
 | Hall-output estimate | Fabricated constant, orientation ignored | Medium |
 | Flux / mutual inductance / "coupling coefficient" | Crude + one placeholder definition | Medium |
 | README / UI claim wording | Several overclaims (fixed in this commit) | Low |
@@ -148,7 +148,7 @@ Notes (not errors):
   measured microstrip-antenna resonant frequencies within 0.2–0.6 %:
   indicative only, single unverified source; not used for any SimSuite claim.
 
-## 5. Crosstalk analytical model — NOT ACCURATE (High)
+## 5. Crosstalk analytical model — NOT ACCURATE (High) → **FIXED in §12**
 
 `crosstalk.py` claims an "analytical" coupled-microstrip model. Comparison
 against the literature (Simonovich, *Coupled Transmission Lines and
@@ -336,6 +336,50 @@ wording.
 
 Suite after this iteration: **265 passed**, 1 skipped, 2 deselected.
 
+## 12. Loop iteration #2 addendum (2026-12-10) — crosstalk model rewrite
+
+`CrosstalkAnalyzer` (§5) rewritten from empirical fabricated-coefficient
+formulas onto published models:
+
+- **Impedances**: static Hammerstad–Jensen coupled microstrip. Single-line
+  Z0/εeff per QUCS eqs. 11.4–11.6 / 11.15–11.18; coupled Z0e/Z0o and mode
+  filling factors transcribed from KiCad's
+  `transline_calculations/coupled_microstrip.cpp` (docs.kicad.org doxygen,
+  KiCad 10.x); copper thickness via the Hammerstad ΔW correction.
+  Benchmarks: LibreTexts *Microwave and RF Design II* §5.6 worked example
+  (u=1, εr=10 → Z0·√εeff = 126.4 ✓, εeff = 6.71 ✓) and fig. 5.6.2 read-off
+  (Z0e/Z0 = 1.223 vs ≈1.21, Z0o/Z0 = 0.772 vs ≈0.76); demo-line Z0 within
+  4 % of IPC-2141A with the corrected denominator; H-J accuracy claims
+  <1 % (coupled, 0.1 ≤ u ≤ 10, g > 0.01) and <0.03 % (single line).
+- **NEXT/FEXT**: Simonovich saturation framework — Vb = Kb·Va·min(1, L/Lsat),
+  Lsat = TR·c/(2√Dkeff) (his eq. 4), Vf = (Va/2)(Ke−Km)·TD/TR, Zdiff =
+  2·Z0o (his eq. 1). Ke/Km extracted by quasi-TEM even/odd mode
+  decomposition using mode delays td = √εeff/c (handles inhomogeneous
+  microstrip, where εee ≠ εeo); Kb = (Ke+Km)/4 derived from first
+  principles (injected waves: shunt I → I·Z0/2, series EMF e → e/2,
+  overlap window v·TR/2 = the eq.-4 saturation condition) and documented
+  in the module docstring for audit.
+- **Validation**: demo geometry (W=0.25/S=0.35/H=0.8 mm) gives
+  Kb = 0.0553 vs Simonovich's field-solver 0.055 (microstrip) — 0.7 %
+  agreement; tight pair 0.069 vs his stripline 0.065. NEXT exactly linear
+  in L below Lsat, flat above; FEXT exactly ∝ 1/TR and ∝ L; Km > Ke
+  (negative FEXT) for every microstrip case tested; decoupling limit
+  clean (Z0e = Z0o = Z0, Kb → 0, −120 dB clamp).
+- **§5 defects fixed**: Z0 spacing-independent (exactly) and positive at
+  large S; IPC-2141 denominator error moot (formula replaced); NEXT length
+  saturation present; FEXT risetime dependence present; εr, copper
+  thickness, risetime and Va are exposed parameters (no hardcoded Er=4.5).
+- **Remaining caveats**: quasi-TEM static model (no soldermask, no
+  dispersion); Kb/Kf derivation assumes weak coupling — absolute dB
+  values remain engineering estimates; H-J validity bounds surfaced in
+  `CrosstalkResult.validity`. openEMS 4-port cross-check queued as
+  follow-up.
+- **Tests**: `tests/test_crosstalk_accuracy.py` (19 tests) + updated
+  method assertion in `test_si.py`. Suite: 284 passed, 1 skipped under
+  `-m "not slow"` (286 passed full suite).
+- **fig17 regenerated** with the new model (NEXT saturation knee ≈1.2 GHz,
+  FEXT crossover ≈5 GHz; vision-audited clean).
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
@@ -371,3 +415,11 @@ Suite after this iteration: **265 passed**, 1 skipped, 2 deselected.
 12. Finite-wire magnetic field: B = (μ₀I/4πd)(cos θ₁ − cos θ₂) — standard
     (Griffiths, *Introduction to Electrodynamics*; Paul, *Introduction to
     Electromagnetic Fields*).
+13. LibreTexts, *Microwave and RF Design II — Transmission Lines*, §5.6 —
+    Hammerstad–Jensen coupled-microstrip formulas (<1 % for 0.1 ≤ u ≤ 10,
+    g > 0.01; worked example u=1, εr=10; Zdiff = 2·Z0o).
+14. KiCad `transline_calculations/coupled_microstrip.cpp` (docs.kicad.org
+    doxygen, KiCad 10.x) — static H-J coupled-line chain (thickness
+    correction, even/odd filling factors, Z0e/Z0o).
+15. QUCS tech notes node75 — H-J single-line Z0/εeff (eqs. 11.4–11.6,
+    11.15–11.18) and thickness correction (11.22–11.25).

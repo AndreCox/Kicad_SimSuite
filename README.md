@@ -57,9 +57,10 @@ Six-layer coupled thermal, 50 × 50 mm.
 Microstrip demo: 4 mm line on 0.8 mm substrate, 0.2 mm FDTD cells.
 E and H isosurfaces, cut planes, S-parameters, TDR, group delay and a
 PRBS-convolved eye diagram — all from a single run (the animated
-isosurface sweep is the hero image above). The crosstalk panel is an
-analytical order-of-magnitude estimate for a parametric coupled-line
-geometry, not an output of this run (see docs/accuracy-audit.md).
+isosurface sweep is the hero image above). The crosstalk figure is a
+parametric Hammerstad–Jensen / Simonovich analytical model (NEXT
+saturation + edge-rate-dependent FEXT), not an output of this run (see
+docs/accuracy-audit.md).
 
 ![H-field isosurfaces](validation_images/fig6_em3d_hfield_iso.png)
 ![E-field vertical cut](validation_images/fig7_em3d_efield_cut.png)
@@ -252,7 +253,7 @@ targeted handling.
 ## Tests
 
 ```bash
-uv run python -m pytest tests/ -m "not slow" -v   # 265 tests
+uv run python -m pytest tests/ -m "not slow" -v   # 284 tests
 uv run python -m pytest tests/ -v                 # includes slow FDTD e2e runs
 uv run python scripts/verify_solver.py            # analytic verification
 uv run python scripts/render_validation_images.py # regenerate figures

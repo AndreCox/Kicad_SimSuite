@@ -9,7 +9,7 @@ figures from ``render_validation_images.py`` / the demo scripts):
                                  evolution movie from the FDTD run
 - ``fig15_sparam_waterfall.png`` 3-D waterfall of |S11| across bands
 - ``fig16_tdr_groupdelay.png``   TDR impedance (two edge rates) + group delay
-- ``fig17_crosstalk.png``        NEXT/FEXT vs frequency (analytical model)
+- ``fig17_crosstalk.png``        NEXT/FEXT vs frequency (H-J + Simonovich)
 - ``fig18_pdn_streamlines.png``  IR-drop map + current-flow arrows on the
                                  dominant copper layer of the PDB Vout bus
 - ``fig19_eye_diagram.png``      NRZ PRBS convolved with the measured S21
@@ -381,7 +381,7 @@ def fig_tdr_groupdelay(s2p_path: Path, outdir: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-#  fig17 — crosstalk NEXT/FEXT vs frequency (analytical)
+#  fig17 — crosstalk NEXT/FEXT vs frequency (H-J + Simonovich model)
 # ---------------------------------------------------------------------------
 def fig_crosstalk(outdir: Path) -> Path:
     from simsuite.si.crosstalk import CrosstalkAnalyzer
@@ -414,15 +414,18 @@ def fig_crosstalk(outdir: Path) -> Path:
                     xytext=(freqs[i] / 1e9 * 0.25, fext_db[i] - 4),
                     fontsize=9, color='0.25',
                     arrowprops=dict(arrowstyle='->', color='0.4', lw=0.8))
-    ax.set_xlabel('frequency [GHz]')
+    ax.set_xlabel('frequency [GHz]  (assumed edge TR ≈ 0.35/f, Va = 1 V step)')
     ax.set_ylabel('coupling [dB]')
     ax.legend(fontsize=9.5, frameon=False)
     ax.set_ylim(bottom=min(next_db.min(), fext_db.min()) - 3,
                 top=max(next_db.max(), fext_db.max()) + 3)
-    _style_ax(ax, 'Coupled-microstrip crosstalk (analytical estimator)')
+    _style_ax(ax, 'Coupled-microstrip crosstalk (H-J impedances, '
+                  'Simonovich NEXT/FEXT)')
     ax.text(0.02, 0.92,
             f"W = {geo['width_mm']} mm · S = {geo['spacing_mm']} mm · "
-            f"H = {geo['height_mm']} mm · L = {geo['length_mm']} mm (FR-4)",
+            f"H = {geo['height_mm']} mm · L = {geo['length_mm']} mm (FR-4)\n"
+            "NEXT rises with edge rate, then saturates at Lsat; "
+            "FEXT grows ∝ length/TR",
             transform=ax.transAxes, fontsize=8.5, color='0.35', va='top')
     return _savefig(fig, outdir / 'fig17_crosstalk.png')
 

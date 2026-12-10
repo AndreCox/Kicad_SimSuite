@@ -291,7 +291,7 @@ class TestCrosstalkAnalyzer(unittest.TestCase):
             freq_hz=1e9,
         )
         self.assertIsInstance(result, CrosstalkResult)
-        self.assertEqual(result.method, 'analytical')
+        self.assertEqual(result.method, 'hammerstad-jensen')
         self.assertLess(result.next_db, 0)
         self.assertLess(result.fext_db, 0)
         self.assertGreater(result.z0_single_ohms, 0)
