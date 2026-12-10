@@ -60,5 +60,6 @@ class SimSuiteActionPlugin(_ActionPluginBase):
         self.show_toolbar_button = True
 
     def Run(self):  # noqa: N802 — KiCad plugin-API entry point (name fixed by the API)
-        log.info("opening UI from plugin action")
+        from simsuite import __version__
+        log.info("SimSuite v%s | %s | opening UI", __version__, __file__)
         _get_plugin().show_ui()
