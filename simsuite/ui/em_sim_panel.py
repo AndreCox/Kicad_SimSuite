@@ -743,7 +743,7 @@ class EMSimulationPanel(wx.Panel):
                 f"  Skin depth (@1MHz): {result.skin_depth_um:.1f} µm\n")
 
             # Sensor output voltage estimate (Hall sensor: Vh = Kh * I * B)
-            kh_typical = 0.01  #典型 Hall coefficient V/(A·T)
+            kh_typical = 0.01  # typical Hall sensor sensitivity, V/(A·T)
             v_hall = kh_typical * current_a * (result.b_center_mt * 1e-3)  # T
             wx.CallAfter(self._log,
                 f"  Hall output (est.): {v_hall*1e6:.2f} µV\n")

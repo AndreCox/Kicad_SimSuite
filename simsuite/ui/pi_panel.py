@@ -38,7 +38,7 @@ class PIPanel(wx.Panel):
 
         vbox = wx.BoxSizer(wx.VERTICAL)
 
-        # -- Toolbar --
+        # -- Toolbar (row 1: rail selection + BC placement) --
         toolbar = wx.BoxSizer(wx.HORIZONTAL)
 
         self._btn_discover = wx.Button(self, label="Discover Rails")
@@ -70,35 +70,37 @@ class PIPanel(wx.Panel):
         self._btn_apply_v.Bind(wx.EVT_BUTTON, self._on_apply_voltage)
         toolbar.Add(self._btn_apply_v, 0, wx.RIGHT, 8)
 
-        toolbar.Add(wx.StaticText(self, label="Cell:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+        vbox.Add(toolbar, 0, wx.ALL | wx.EXPAND, 8)
+
+        # -- Toolbar (row 2: mesh/solve + result display + thermal) --
+        # Split from row 1 so both rows fit the default frame width —
+        # a single row clipped the Grid button at 1000-1100 px windows.
+        thermal_bar = wx.BoxSizer(wx.HORIZONTAL)
+
+        thermal_bar.Add(wx.StaticText(self, label="Cell:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
         self._cell_size_ctrl = wx.TextCtrl(self, value="1.0", size=(50, -1))
-        toolbar.Add(self._cell_size_ctrl, 0, wx.RIGHT, 12)
+        thermal_bar.Add(self._cell_size_ctrl, 0, wx.RIGHT, 12)
 
         self._btn_solve = wx.Button(self, label="Solve")
         self._btn_solve.Bind(wx.EVT_BUTTON, self._on_solve)
         self._btn_solve.Disable()
-        toolbar.Add(self._btn_solve, 0, wx.RIGHT, 6)
+        thermal_bar.Add(self._btn_solve, 0, wx.RIGHT, 6)
 
         self._btn_heatmap = wx.ToggleButton(self, label="Heatmap")
         self._btn_heatmap.Bind(wx.EVT_TOGGLEBUTTON, self._on_toggle_heatmap)
         self._btn_heatmap.Disable()
-        toolbar.Add(self._btn_heatmap, 0, wx.RIGHT, 2)
+        thermal_bar.Add(self._btn_heatmap, 0, wx.RIGHT, 2)
 
         self._hm_mode = wx.Choice(self, choices=["Voltage", "IR Drop", "Temperature", "Power Density"])
         self._hm_mode.SetSelection(0)
         self._hm_mode.Bind(wx.EVT_CHOICE, self._on_heatmap_mode)
         self._hm_mode.Disable()
-        toolbar.Add(self._hm_mode, 0, wx.RIGHT, 6)
+        thermal_bar.Add(self._hm_mode, 0, wx.RIGHT, 6)
 
         self._btn_grid = wx.ToggleButton(self, label="Grid")
         self._btn_grid.Bind(wx.EVT_TOGGLEBUTTON, self._on_toggle_grid)
         self._btn_grid.Disable()
-        toolbar.Add(self._btn_grid, 0, wx.RIGHT, 6)
-
-        vbox.Add(toolbar, 0, wx.ALL | wx.EXPAND, 8)
-
-        # -- Thermal toolbar --
-        thermal_bar = wx.BoxSizer(wx.HORIZONTAL)
+        thermal_bar.Add(self._btn_grid, 0, wx.RIGHT, 10)
 
         self._chk_thermal = wx.CheckBox(self, label="Thermal Coupling")
         self._chk_thermal.SetValue(False)
