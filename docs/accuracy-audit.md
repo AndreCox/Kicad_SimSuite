@@ -950,12 +950,17 @@ old geometry could not be simulated meaningfully at all):**
   same check on a default-settings run (follow-up).
 - **Timestep cap scaling, confirmed again.** 1500 steps truncated at
   res 1.0 — the z base cells (0.425 mm) set dt, not the 1 mm x/y
-  cells; 6000 converged at res 0.5. The truncation warning fired
-  correctly in both cases.
+  cells. ~~6000 converged at res 0.5~~ **CORRECTED (wake #16): the
+  "converged at 6000" claim did not reproduce** — 6000 and 12000
+  steps at PML_2 and PML_4 all truncate on re-test; the end criterion
+  is structurally unreachable for these fixtures (§25). The
+  truncation warning fired correctly in all cases.
 - **|S21| can exceed 1 by ~0.6 % on a coarse "converged" run**
   (z-PEC demotion + 0.5 mm cells on a 0.3 mm trace) — consistent with
   the §16 verdict: coarse-mesh FDTD S-parameters are for relative
-  comparison, not absolute passivity claims.
+  comparison, not absolute passivity claims. (Inherits the §23
+  correction above: the run this was measured on no longer counts as
+  converged — §25.)
 
 **Remaining limitation (unchanged, §19):** `add_microstrip_trace`
 still meshes a whole net at its FIRST segment's layer z — the z-map
@@ -1038,6 +1043,73 @@ NrTS) is queued. Earlier audit language citing those numbers as
 repo .venv); scoped ruff clean. openEMS criterion cross-checked against
 four empirical fixtures (10 z lines: PML_8/PML_4 demote, PML_2 honored;
 9 z lines: PML_4 demotes) — formula matches all four.
+
+## 25. End-criteria stagnation — the excitation source box holds a time-constant energy residual; convergence claims withdrawn (2026-12-10)
+
+**Finding.** No bridge FDTD fixture reaches the end criterion at any
+timestep budget or boundary configuration: the total-domain energy
+estimate stagnates at ~−6.2 dB of peak (openEMS stops when energy ≤
+end_criteria × peak = −20 dB here; upstream `openems.cpp:1693-1707`,
+`change = CalcTotalEnergyEstimate()/maxE`), so every run truncates and
+the S-parameters come out non-passive (|S11| 0.89–0.98, |S21|
+0.98–1.04, max |S11|²+|S21|² up to 2.1 across boundary variants).
+
+**Evidence chain.**
+1. End criterion source-verified: `while (timesteps<NrTS &&
+   change>endCrit && !aborted)` with `change = currE/maxE`
+   (`CalcTotalEnergyEstimate`, upstream openems.cpp).
+2. Field dump of the 24 mm fixture (res 1.0, 10k steps): **96.9 % of
+   the late-time Σ E² sits in x ∈ [2, 3] mm, y ∈ [1, 3], z ∈ [0.4,
+   0.6]** — the excitation source box at the feed plane (feed_shift =
+   2·res = 2 mm → sheet at x = 3). Raw dump energy is flat from
+   mid-run to end (identical across the last 5+ dumps) — a
+   time-constant residual, not slow decay.
+3. Port time-traces decay cleanly (windowed maxima 2.2e-4 → ~1e-9,
+   five orders of magnitude; residual 0.155 GHz oscillation
+   negligible) — the line signal is gone; the stagnating energy is
+   decoupled from the measurement ports.
+4. Boundary-independent: identical stagnation (−6.26 dB, 3.21e-14)
+   with PML_2, PML_4, PML_8 (z clamped), tutorial-style MUR/PEC
+   walls, and extended ground — not an absorption problem.
+5. Control: the upstream MSL_NotchFilter tutorial converges in this
+   build (−60.2 dB after 11,890 steps, 269,780 cells, 10.3 s) —
+   voltage-gap MSL excitation per se does not stagnate.
+
+**Leading hypothesis (not yet verified).** The tutorial meshes
+conformally: interface mesh lines at the trace edges (fractional
+`third_mesh` offsets) + `SmoothMeshLines(resolution/4)` near the
+trace. The bridge uses a uniform grid: a 0.3 mm trace at res 1.0 is
+sub-cell (staircased slivers), and the excitation sheet spans
+fractional coordinates across mesh cells. A source box misaligned
+with the mesh can leave a pinned near-field residual that never
+radiates — consistent with every observation (source-localised,
+boundary-independent, time-constant).
+
+**Consequences.**
+- The truncation warning on these fixtures is structural, not a
+  tuning issue: more timesteps cannot reach the criterion (residual
+  ≈ 24 % of peak ≫ 1 % target). The warning's advice ("increase
+  max_timesteps") is misleading for this failure mode.
+- The slow e2e fixtures validate plumbing only (§24 stands) — their
+  numbers must not be quoted as physics.
+- Traveling-wave separation on this geometry is separately suspect:
+  port meas/feed planes at 0.4·L / 2·res inside the line and the
+  MSLPort metal sheet spanning the full port box are bridge
+  inventions that diverge from the tutorial's placement.
+
+**§23 correction.** "6000 converged at res 0.5" did not reproduce
+(6000/12000 steps × PML_2/PML_4 all truncate on re-test); withdrawn
+pending re-verification under this diagnosis. The adjacent "|S21|
+exceeds 1 by ~0.6 % on a coarse converged run" note inherits the
+caveat.
+
+**Queued fixes (next iterations).**
+1. Tutorial-style interface meshing: mesh lines at trace edges +
+   refinement near the trace, not uniform-grid only.
+2. Port geometry review (plane placement, metal-sheet semantics) and
+   traveling-wave-separation validation against a known-good case.
+3. Rebuild the slow e2e fixtures only after 1+2, with convergence and
+   passivity assertions that mean something physically.
 
 ## Sources
 
