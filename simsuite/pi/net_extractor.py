@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -7,6 +8,8 @@ from shapely.geometry import MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
 from simsuite.core.board import NM_TO_MM, BoardData
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -63,11 +66,11 @@ class NetExtractor:
             if p.net and p.net.name == net_name and hasattr(p, 'padstack'):
                 ps = p.padstack
                 cl_layers = [cl.layer for cl in ps.copper_layers] if hasattr(ps, 'copper_layers') else []
-                print(f"[SimSuite] Pad {getattr(p, 'number', '?')}: copper_layers={cl_layers}, padstack_type={getattr(ps, 'type', '?')}")
+                log.debug(f"Pad {getattr(p, 'number', '?')}: copper_layers={cl_layers}, padstack_type={getattr(ps, 'type', '?')}")
                 # Check for through-hole specific attributes
                 for attr in ['drill', 'size', 'shape']:
                     if hasattr(ps, attr):
-                        print(f"  {attr}: {getattr(ps, attr)}")
+                        log.debug(f"  {attr}: {getattr(ps, attr)}")
 
         # 2. Extract per-layer copper geometry
         for layer in self._board.copper_layers:

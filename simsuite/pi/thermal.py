@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -19,6 +20,9 @@ COPPER_THERMAL_COND = 385.0     # k_Cu  [W/(m·K)]
 FR4_THERMAL_COND = 0.3          # k_FR4 [W/(m·K)]
 NATURAL_CONVECTION_H = 10.0     # h     [W/(m²·K)] — still air
 VIA_THERMAL_COND = 385.0        # Copper via barrel thermal conductivity [W/(m·K)]
+
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -155,7 +159,7 @@ class PIThermalSolver:
                 if valid.any():
                     total_power += float(p_watts[valid].sum())
                     max_cell_power = max(max_cell_power, float(p_watts[valid].max()))
-            print(f"[SimSuite] Thermal: iteration {iteration+1}, total_power={total_power*1e3:.1f} mW, max_cell_power={max_cell_power*1e3:.3f} mW, nodes={mesh.nx*mesh.ny}")
+            log.info(f"Thermal: iteration {iteration+1}, total_power={total_power*1e3:.1f} mW, max_cell_power={max_cell_power*1e3:.3f} mW, nodes={mesh.nx*mesh.ny}")
 
             temp_grid = self._solve_coupled_layers(
                 results.power_dissipation,
@@ -170,7 +174,7 @@ class PIThermalSolver:
                 tg = temp_grid[lid]
                 valid = tg[~np.isnan(tg)]
                 if len(valid) > 0:
-                    print(f"[SimSuite]   Layer {lid}: T_min={valid.min():.1f}°C T_max={valid.max():.1f}°C T_mean={valid.mean():.1f}°C")
+                    log.info(f"  Layer {lid}: T_min={valid.min():.1f}°C T_max={valid.max():.1f}°C T_mean={valid.mean():.1f}°C")
 
             # --- Convergence check ---
             if prev_temp is not None:
@@ -536,7 +540,7 @@ class PIThermalSolver:
                 solver_method = 'cg_jacobi'
             solution, info = cg(K_csr, rhs, M=M, atol=1e-10, maxiter=10000)
             if info != 0:
-                print(f"[SimSuite] WARNING: thermal CG ({solver_method}) did not "
+                log.warning(f"thermal CG ({solver_method}) did not "
                       f"converge (info={info}); temperatures may be inaccurate")
 
         # -----------------------------------------------------------------

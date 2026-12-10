@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 from scipy.sparse import block_diag, csr_matrix, lil_matrix
 
@@ -9,6 +11,9 @@ from .net_extractor import VIA_RESISTANCE_OHMS, NetExtraction
 COPPER_CONDUCTIVITY_SM = 5.8e7      # σ₀ at 20 °C  [S/m]
 COPPER_TEMP_COEFF = 0.00393         # α  [1/°C]
 COPPER_REF_TEMP = 20.0              # T₀  [°C]
+
+
+log = logging.getLogger(__name__)
 
 
 class PIMesher:
@@ -385,7 +390,7 @@ class PIMesher:
                 ga, _ = _node_on_layer(lid_a, ci, cj)
                 gb, _ = _node_on_layer(lid_b, ci, cj)
                 if ga is None or gb is None:
-                    print(f"[SimSuite] WARNING: Via at ({x_mm:.1f}, {y_mm:.1f}) "
+                    log.warning(f"Via at ({x_mm:.1f}, {y_mm:.1f}) "
                           f"could not connect layer {lid_a}↔{lid_b} — "
                           f"no copper cell found near via on one or both layers")
                     via_connected_all = False
@@ -398,7 +403,7 @@ class PIMesher:
                 n_vias_added += 1
             else:
                 n_vias_skipped += 1
-        print(f"[SimSuite] Via coupling: {n_vias_added} vias connected, "
+        log.info(f"Via coupling: {n_vias_added} vias connected, "
               f"{n_vias_skipped} vias skipped, "
               f"{len(self._extraction.vias)} total vias in extraction, "
               f"{len(layer_ids)} active layers (IDs: {layer_ids})")

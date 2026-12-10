@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import warnings
 from dataclasses import dataclass, field
 
@@ -19,6 +20,9 @@ from simsuite.pi.net_extractor import NetExtraction, NetExtractor
 COPPER_CONDUCTIVITY_SM = 5.8e7          # σ₀ at 20 °C  [S/m]
 COPPER_TEMP_COEFF = 0.00393             # α  [1/°C]
 COPPER_REF_TEMP = 20.0                  # T₀  [°C]
+
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -362,7 +366,7 @@ class PISolver:
                         if found:
                             break
                 if not found:
-                    print(f"[SimSuite] WARNING: Current load at ({px_mm:.1f}, {py_mm:.1f}) "
+                    log.warning(f"Current load at ({px_mm:.1f}, {py_mm:.1f}) "
                           f"could not be placed — no non-source copper cell found")
             else:
                 resolved_loads.append((node, amps))
@@ -375,42 +379,42 @@ class PISolver:
             orphan_nodes = [(node, amps) for node, amps in resolved_loads
                             if int(labels[node]) not in bc_comps]
             if orphan_nodes:
-                print(f"[SimSuite] WARNING: {len(orphan_nodes)} of "
+                log.warning(f"{len(orphan_nodes)} of "
                       f"{len(resolved_loads)} current load(s) sit on copper "
                       f"components with no boundary condition — their current "
                       f"leaks via regularization and KCL will not close: "
                       f"{[(n, round(a, 3)) for n, a in orphan_nodes]}")
 
         # Diagnostic: print BC info
-        print(f"[SimSuite] BCs: {len(fixed_nodes)} fixed nodes, {len(current_loads) if current_loads else 0} current loads")
+        log.info(f"BCs: {len(fixed_nodes)} fixed nodes, {len(current_loads) if current_loads else 0} current loads")
         if fixed_nodes:
             voltages_list = list(fixed_nodes.values())
-            print(f"[SimSuite]   Voltage range: {min(voltages_list):.6f} to {max(voltages_list):.6f} V")
+            log.info(f"  Voltage range: {min(voltages_list):.6f} to {max(voltages_list):.6f} V")
             # Check if source and ground are the same node
             unique_voltages = set(fixed_nodes.values())
             if len(fixed_nodes) >= 2 and len(unique_voltages) < 2:
-                print(f"[SimSuite] WARNING: All fixed nodes have the same voltage! "
+                log.warning(f"All fixed nodes have the same voltage! "
                       f"Voltages: {list(unique_voltages)}")
             if len(fixed_nodes) == 2:
                 nodes = list(fixed_nodes.keys())
                 n0, n1 = nodes[0], nodes[1]
-                print(f"[SimSuite]   Source node: {n0} at {fixed_nodes[n0]:.3f} V")
-                print(f"[SimSuite]   Ground node: {n1} at {fixed_nodes[n1]:.3f} V")
+                log.info(f"  Source node: {n0} at {fixed_nodes[n0]:.3f} V")
+                log.info(f"  Ground node: {n1} at {fixed_nodes[n1]:.3f} V")
                 if n0 == n1:
-                    print("[SimSuite]   WARNING: Source and ground are the SAME node!")
+                    log.warning("  WARNING: Source and ground are the SAME node!")
                 # Check connected components
                 try:
                     from scipy.sparse.csgraph import connected_components
                     n_comp, labels = connected_components(G, directed=False)
                     if n_comp > 1:
                         same_comp = (labels[n0] == labels[n1]) if n0 < n_active and n1 < n_active else False
-                        print(f"[SimSuite]   Connected components: {n_comp}, source&ground same component: {same_comp}")
+                        log.info(f"  Connected components: {n_comp}, source&ground same component: {same_comp}")
                 except Exception:
                     pass
         if current_loads:
             total_load = sum(a for _, _, a in current_loads)
-            print(f"[SimSuite]   Total load current: {total_load:.3f} A")
-        print(f"[SimSuite]   Mesh: {self._mesh.nx}x{self._mesh.ny} cells, {n_active} active nodes")
+            log.info(f"  Total load current: {total_load:.3f} A")
+        log.info(f"  Mesh: {self._mesh.nx}x{self._mesh.ny} cells, {n_active} active nodes")
 
         G = G.tolil()
         col_cache: dict[int, np.ndarray] = {}
@@ -458,7 +462,7 @@ class PISolver:
         if n_reg > 0:
             reg = 1e-3
             G = G + spdiags(np.where(needs_reg, reg, 0.0), 0, shape=(n_active, n_active))
-            print(f"[SimSuite] Regularization: {n_reg} floating-island nodes referenced at 1e-3 S")
+            log.info(f"Regularization: {n_reg} floating-island nodes referenced at 1e-3 S")
 
         # Solve in CSR: spsolve/spilu/cg warn (and run slower) on lil, and G
         # is not mutated after the solve.
@@ -728,7 +732,7 @@ class PISolver:
             if abs(v_diff) > 0.1:  # meaningful voltage difference
                 r_eff = v_diff / abs(i_total)
                 if r_eff < 1e-3:  # less than 1 milliohm
-                    print(f"[SimSuite] WARNING: Very low effective resistance "
+                    log.warning(f"Very low effective resistance "
                           f"R_eff={r_eff*1e6:.1f} µΩ between source and ground. "
                           f"Source and load may be on the same copper pour. "
                           f"Consider placing them on different pads or different nets.")

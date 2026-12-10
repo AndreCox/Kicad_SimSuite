@@ -1,5 +1,7 @@
 __version__ = "0.4.6"
 
+import logging
+
 from simsuite.errors import (
     BoardDataError,
     ExtractionError,
@@ -90,6 +92,25 @@ def _bootstrap_vendor_openems() -> bool:
 
 _bootstrap_vendor_openems()
 del _bootstrap_vendor_openems  # clean up namespace
+
+
+def _configure_logging() -> None:
+    """Send SimSuite diagnostics to stderr once (idempotent).
+
+    KiCad's plugin console captures stderr.  Without a handler, INFO calls
+    on module loggers would be silently dropped (WARNING+ still reach
+    logging.lastResort).  The format mirrors the historical ``[SimSuite]``
+    stdout prints this replaced.
+    """
+    logger = logging.getLogger("simsuite")
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("[SimSuite] %(levelname)s: %(message)s"))
+        logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
+_configure_logging()
 
 
 def __getattr__(name: str):

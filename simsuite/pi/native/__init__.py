@@ -7,11 +7,14 @@ Import this module; it exposes the same interface as the original Python code.
 
 from __future__ import annotations
 
+import logging
 import sys
 import warnings
 
 import numpy as np
 from scipy.sparse import csr_matrix, lil_matrix
+
+log = logging.getLogger(__name__)
 
 # Try to import the native module
 try:
@@ -28,11 +31,11 @@ try:
         solve_dense as _native_solve_dense,
     )
     _HAS_NATIVE = True
-    print(f"[SimSuite] C++ native extension loaded (Python {sys.version})", flush=True)
+    log.info(f"C++ native extension loaded (Python {sys.version})")
 except ImportError as _e:
     _HAS_NATIVE = False
-    print(f"[SimSuite] WARNING: C++ native extension NOT available (Python {sys.version}): {_e}", flush=True)
-    print("[SimSuite] Falling back to pure-Python mesher. Rebuild with: cd simsuite/pi/native && cmake -B build && cmake --build build", flush=True)
+    log.warning(f"C++ native extension NOT available (Python {sys.version}): {_e}")
+    log.info("Falling back to pure-Python mesher. Rebuild with: cd simsuite/pi/native && cmake -B build && cmake --build build")
     warnings.warn(
         "Native C++ solver extension not available. "
         "Building with: cd simsuite/pi/native && cmake -B build && cmake --build build",
