@@ -636,5 +636,84 @@ class TestPortGeneration(unittest.TestCase):
         self.assertIn('! Excited port(s):', script)
 
 
+class TestUnorderedNetMetalGeometry(unittest.TestCase):
+    """Regression for the start-point-chain bug in the FDTD metal geometry
+    (audit §19 — same bug class as the EM field-map overlay, §18).
+
+    A net whose segments are NOT an ordered connected chain (branches, or
+    plain board-storage order) must be meshed as its REAL copper segments.
+    The old code built one polyline through the segment *start*-points, so
+    unrelated tracks got stitched together with artificial straight "jump"
+    metal boxes across empty space (and a real track could be skipped).
+
+    Fixture: two parallel horizontal tracks whose storage order does not
+    chain them.  Start-point polyline = (0,0)->(0,4)->(10,4): the old code
+    would draw a spurious VERTICAL jump box at x~0 (y 0..4) and never draw
+    the y=0 track.  The fix draws both real tracks and no jump.
+    """
+
+    _BOX_RE = None
+
+    @classmethod
+    def _boxes(cls, script, var='trace_0'):
+        import re
+        if cls._BOX_RE is None:
+            cls._BOX_RE = re.compile(
+                re.escape(var) + r'\.AddBox\(start=\(([-\d.]+), ([-\d.]+), '
+                r'([-\d.]+)\), stop=\(([-\d.]+), ([-\d.]+), ([-\d.]+)\)')
+        return [tuple(map(float, m)) for m in cls._BOX_RE.findall(script)]
+
+    def _project_for(self, segs):
+        net = TraceNet('UNORD', segs)
+        project = OpenEMSProject(OpenEMSConfig(fdtd_resolution=0.5))
+        project.set_stackup(
+            StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]))
+        project.set_board_bounds(0, 0, 12, 6)
+        project.add_ground_plane(3, {3: 0.0})
+        project.add_microstrip_trace(net, {3: 0.8})
+        return project.generate_script('/tmp/x')
+
+    def test_unordered_segments_mesh_real_copper_not_jumps(self):
+        w = 0.3
+        script = self._project_for([
+            TraceSegment('UNORD', 3, (0.0, 0.0), (10.0, 0.0), w, 10.0),
+            TraceSegment('UNORD', 3, (0.0, 4.0), (10.0, 4.0), w, 10.0),
+        ])
+        boxes = self._boxes(script)
+        # One metal box per real segment.
+        self.assertEqual(len(boxes), 2, boxes)
+
+        def contains(bx, x, y, tol=0.2):
+            xmin, ymin, _zmin, xmax, ymax, _zmax = bx
+            return (xmin - tol <= x <= xmax + tol
+                    and ymin - tol <= y <= ymax + tol)
+
+        # Both real tracks are drawn (midpoint of each is covered by a box).
+        self.assertTrue(any(contains(b, 5.0, 0.0) for b in boxes),
+                        f'y=0 track missing from metal: {boxes}')
+        self.assertTrue(any(contains(b, 5.0, 4.0) for b in boxes),
+                        f'y=4 track missing from metal: {boxes}')
+        # No artificial start-point jump: nothing thin in x but tall in y
+        # (the old (0,0)->(0,4) jump would be x-width ~w, y-span 4).
+        jumps = [b for b in boxes
+                 if (b[3] - b[0]) < 1.0 and (b[4] - b[1]) > 3.0]
+        self.assertEqual(jumps, [], f'artificial jump box present: {jumps}')
+
+    def test_ordered_chain_geometry_unchanged(self):
+        """Regression pin: an ordered connected chain must still produce one
+        box per segment at the same coordinates as the point-pair scheme
+        (the start-point polyline equals the real path only in this case)."""
+        script = self._project_for([
+            TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0), 0.3, 4.0),
+        ])
+        boxes = self._boxes(script)
+        self.assertEqual(len(boxes), 1, boxes)
+        xmin, ymin, _z, xmax, ymax, _zc = boxes[0]
+        self.assertAlmostEqual(xmin, 1.0, places=3)
+        self.assertAlmostEqual(xmax, 5.0, places=3)
+        self.assertAlmostEqual(ymin, 2.0 - 0.15, places=3)
+        self.assertAlmostEqual(ymax, 2.0 + 0.15, places=3)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -669,6 +669,46 @@ identical to the centred post-colorbar geometry (L = R = 0.343), horizontal
 colorbar intact; before/after rendered side by side and vision-confirmed.
 This is an *input* bug — §6's per-segment Biot-Savart remains accurate.
 
+## 19. openEMS FDTD metal geometry — same start-point-chain bug → FIXED (2026-12-10)
+
+**Found while verifying §18.** The FDTD path (`add_microstrip_trace` →
+`SimulationTrace.points` → the metal-box loop in `generate_script`) built the
+trace the same wrong way: one polyline through the segment *start*-points,
+then a metal box per consecutive pair. For an ordered connected chain the
+start-point list equals the real path (so every validated demo / test was
+unaffected), but for a real multi-segment / branched / multi-layer net the
+boxes follow a fictitious zig-zag and a genuine track can be skipped
+entirely.
+
+**Measured on the demo +12V net (51 segments, 2 layers):** the old
+start-point polyline produced 51 metal boxes of which only **6 were real
+copper — 45 artificial jump boxes** across empty space. The same `points`
+also fed the domain-bounds calculation, so an off-path track end could be
+clipped out of the mesh.
+
+**Fix.** `SimulationTrace` gained a `segments` field carrying the real
+copper `((x1,y1),(x2,y2))` per track. `add_microstrip_trace` populates it;
+the metal-box loop and the domain bounds now use `segments` when present
+(falling back to point-pairs for segment-less traces). `points` is retained
+unchanged because port nearest-point / endpoint lookups index
+`points[0]`/`points[-1]`. For an ordered chain `segments` and the point-pair
+list are identical, so validated geometry is byte-for-byte unchanged.
+
+**Verification.** Two new regression tests (`TestUnorderedNetMetalGeometry`):
+an unordered two-track net meshes both real tracks with no jump box, and an
+ordered chain's box coordinates are pinned. Suite 321 → **323 passed**.
+Real-data check on +12V through the shipped bridge: **51/51 segments covered
+by a metal box, 0 jumps** (vs 45 before).
+
+**Documented limitations (not changed here — need a design decision, not a
+patch):** (1) the whole trace is placed at the *first* segment's layer z, so
+a multi-layer net's off-layer segments are meshed at that plane (per-layer
+grouping would ripple into port/trace naming); (2) `add_trace_ports` puts
+ports at `segments[0].start` / `segments[-1].end`, i.e. the S-parameter
+workflow assumes a two-terminal transmission-line path — running it on a
+branched power net is ill-posed regardless of geometry. The XY copper fix
+above is exact for any net; these two are workflow-scope issues.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note

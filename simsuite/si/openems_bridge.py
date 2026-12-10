@@ -50,6 +50,13 @@ class SimulationTrace:
     width_mm: float
     z_mm: float
     is_reference: bool = False
+    # Real copper geometry: each track segment as ((x1,y1),(x2,y2)).  A PCB
+    # net is a graph of segments (branches, vias, several layers), not one
+    # ordered path, so `points` (a polyline through the segment start-points)
+    # can stitch unrelated tracks with artificial jumps.  The metal builder
+    # and domain bounds use `segments` when present so the FDTD meshes the
+    # actual copper; `points` is kept for port nearest-point/end lookup.
+    segments: list[tuple[tuple[float, float], tuple[float, float]]] | None = None
 
 
 @dataclass
@@ -190,18 +197,27 @@ class OpenEMSProject:
     def add_microstrip_trace(self, net: TraceNet, layer_to_z: dict[int, float]):
         if not net.segments:
             return
+        # NOTE: the whole trace is placed at the FIRST segment's layer z —
+        # a multi-layer net's off-layer segments are meshed at this plane
+        # (full per-layer grouping would ripple into port/trace naming; the
+        # XY copper geometry below is exact regardless).
         z = layer_to_z.get(net.segments[0].layer_id, self._substrate_top_z)
-        points = []
-        for seg in net.segments:
-            points.append(seg.start_mm)
-        last = net.segments[-1]
-        points.append(last.end_mm)
+        # `points` stays the start-point polyline: port end/nearest-point
+        # lookups rely on points[0]/points[-1] being the net's extremes.
+        # `segments` carries the REAL copper — the metal builder and domain
+        # bounds use it so a branched / multi-layer net is meshed as its
+        # actual tracks instead of a start-point zig-zag of artificial jumps
+        # (same bug class as the EM field-map overlay, audit §18/§19).
+        points = [seg.start_mm for seg in net.segments]
+        points.append(net.segments[-1].end_mm)
+        segments = [(seg.start_mm, seg.end_mm) for seg in net.segments]
         self._traces.append(SimulationTrace(
             net_name=net.net_name,
             layer_id=net.segments[0].layer_id,
             points=points,
             width_mm=net.avg_width_mm or 0.2,
             z_mm=z,
+            segments=segments,
         ))
 
     def add_ground_plane(self, layer_id: int, layer_to_z: dict[int, float]):
@@ -307,7 +323,12 @@ class OpenEMSProject:
             all_x: list[float] = []
             all_y: list[float] = []
             for trace in self._traces:
-                for pt in trace.points:
+                # Bound the domain by the REAL copper (every segment
+                # endpoint) when available, so the start-point polyline can
+                # never clip the mesh around an off-path track end.
+                bound_pts = ([p for seg in trace.segments for p in seg]
+                             if trace.segments else trace.points)
+                for pt in bound_pts:
                     all_x.append(pt[0])
                     all_y.append(pt[1])
             x_min, x_max = min(all_x), max(all_x)
@@ -410,10 +431,13 @@ class OpenEMSProject:
             safe_name = t.net_name.replace(' ', '_').replace('.', '_').replace('/', '_')
             _w(f'trace_{idx} = CSX.AddMetal("trace_{idx}_{safe_name}")')
             trace_var_by_name[t.net_name] = f'trace_{idx}'
-            pts = t.points
-            for k in range(len(pts) - 1):
-                x1, y1 = pts[k]
-                x2, y2 = pts[k + 1]
+            # Build the metal from the REAL copper segments (one box per
+            # track); fall back to consecutive point pairs for traces that
+            # carry no segment info.  The old start-point polyline linked
+            # unrelated tracks with artificial jump boxes across empty space.
+            segs = (t.segments if t.segments
+                    else list(zip(t.points[:-1], t.points[1:])))
+            for (x1, y1), (x2, y2) in segs:
                 lx, ly = x2 - x1, y2 - y1
                 seg_len = math.hypot(lx, ly)
                 if seg_len < 1e-12:
