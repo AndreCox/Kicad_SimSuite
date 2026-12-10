@@ -36,6 +36,18 @@ from simsuite.si.trace_extractor import TraceExtractor
 logger = logging.getLogger(__name__)
 
 
+def _seg_bbox_center(segments: list) -> tuple[float, float]:
+    """Centre of a segment list's XY bounding box (absolute board mm).
+
+    Trace coordinates are ABSOLUTE board coordinates, so any sensor or
+    mesh pinned to the board origin measures empty space for nets that do
+    not cross (0, 0).  Centre evaluation geometry on the copper instead.
+    """
+    xs = [c for s in segments for c in (s[0][0], s[1][0])]
+    ys = [c for s in segments for c in (s[0][1], s[1][1])]
+    return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+
+
 class EMSimulationPanel(wx.Panel):
     """Unified EM simulation setup + results panel."""
 
@@ -691,12 +703,6 @@ class EMSimulationPanel(wx.Panel):
             wx.CallAfter(self._log, f"  Length: {net.total_length_mm:.1f}mm, Width: {w:.3f}mm\n")
 
             # Assume 1A for field shape analysis
-            sensor = SensorRegion(
-                name=f"{net_name}_sensor",
-                x_min=-5, x_max=5,
-                y_min=-5, y_max=5,
-                z_min=0, z_max=1,
-            )
             trace_z = 0.0  # top layer
             current_a = 1.0
             # Real copper geometry: each track segment as an independent
@@ -705,9 +711,20 @@ class EMSimulationPanel(wx.Panel):
             # polyline fed the solver fictitious straight jumps.
             segs = [(seg.start_mm, seg.end_mm) for seg in net.segments]
 
+            # Sensor + mesh centred on the copper's bounding box (trace
+            # coords are absolute board coords — an origin-pinned sensor
+            # measured empty space for nets away from (0, 0)).
+            cx, cy = _seg_bbox_center(segs)
+            sensor = SensorRegion(
+                name=f"{net_name}_sensor",
+                x_min=cx - 5, x_max=cx + 5,
+                y_min=cy - 5, y_max=cy + 5,
+                z_min=0, z_max=1,
+            )
+
             result = compute_b_field_from_current(
-                mesh_x=np.linspace(-10, 10, 200),
-                mesh_y=np.linspace(-10, 10, 200),
+                mesh_x=np.linspace(cx - 10, cx + 10, 200),
+                mesh_y=np.linspace(cy - 10, cy + 10, 200),
                 mesh_z=np.linspace(0, 2, 50),
                 current_a=current_a,
                 trace_points=segs,
@@ -717,7 +734,8 @@ class EMSimulationPanel(wx.Panel):
             )
             result.trace_net_name = net_name
             wx.CallAfter(self._log,
-                f"  B-field at 5mm: {result.b_center_mt:.3f} mT (at 1A)\n")
+                f"  B-field at sensor centre (z=0.5mm): "
+                f"{result.b_center_mt:.3f} mT (at 1A)\n")
             wx.CallAfter(self._log,
                 f"  Mutual inductance: {result.mutual_inductance_nh:.1f} nH\n")
             if first_field is None:
@@ -757,19 +775,24 @@ class EMSimulationPanel(wx.Panel):
 
             # Compute analytical B-field and sensor results
             offset = self._sensor_offset_ctrl.GetValue()
-            sensor = SensorRegion(
-                name=f"{net_name}_hall_sensor",
-                x_min=-2, x_max=2,
-                y_min=-2, y_max=2,
-                z_min=offset - 0.5, z_max=offset + 0.5,
-                axis="z",
-            )
             trace_z = 0.0
             segs = [(seg.start_mm, seg.end_mm) for seg in net.segments]
 
+            # Hall plate centred over the copper (absolute board coords —
+            # see _seg_bbox_center for why origin-pinned sensors are
+            # meaningless for nets away from (0, 0)).
+            cx, cy = _seg_bbox_center(segs)
+            sensor = SensorRegion(
+                name=f"{net_name}_hall_sensor",
+                x_min=cx - 2, x_max=cx + 2,
+                y_min=cy - 2, y_max=cy + 2,
+                z_min=offset - 0.5, z_max=offset + 0.5,
+                axis="z",
+            )
+
             result = compute_b_field_from_current(
-                mesh_x=np.linspace(-10, 10, 200),
-                mesh_y=np.linspace(-10, 10, 200),
+                mesh_x=np.linspace(cx - 10, cx + 10, 200),
+                mesh_y=np.linspace(cy - 10, cy + 10, 200),
                 mesh_z=np.linspace(0, 10, 100),
                 current_a=current_a,
                 trace_points=segs,

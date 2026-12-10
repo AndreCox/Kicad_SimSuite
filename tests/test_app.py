@@ -214,5 +214,77 @@ class TestExtractFieldSlice(unittest.TestCase):
         np.testing.assert_allclose(sl.field_components[0], 1.0, atol=1e-10)
 
 
+class TestSensorFluxIntegration(unittest.TestCase):
+    """Analytical sensor flux is a real surface integral of B·n̂ over the
+    sensor face (audit §8) — axis-aware, mask-aware, signed and converged.
+    Replaces the old crude |B_center| × bounding-box-area approximation.
+    """
+
+    WIRE = ((-500.0, 0.0), (500.0, 0.0))  # long wire ≈ infinite along x
+
+    def _call(self, current_a=1.0, **region_kw):
+        bounds = {"x_min": -1, "x_max": 1, "y_min": 3, "y_max": 5,
+                  "z_min": -1, "z_max": 1}
+        for k in list(region_kw):  # bounding-box overrides, rest -> SensorRegion
+            if k in bounds:
+                bounds[k] = region_kw.pop(k)
+        sensor = SensorRegion("s", **bounds, **region_kw)
+        return compute_b_field_from_current(
+            mesh_x=np.linspace(-5, 5, 50), mesh_y=np.linspace(-5, 5, 50),
+            mesh_z=np.linspace(-2, 2, 20), current_a=current_a,
+            trace_points=list(self.WIRE), trace_z_mm=0.0, trace_width_mm=0.3,
+            sensor_region=sensor)
+
+    def test_flux_matches_closed_form_infinite_wire(self):
+        # Face at z=0 (region centre) over y∈[3,5]mm, wire along x at y=0:
+        # Bz = mu0·I/(2πy), uniform in x  =>  Φ = mu0·I·Lx·ln(y2/y1)/(2π).
+        expected = 2e-7 * 0.002 * np.log(5.0 / 3.0)  # Wb at I = 1 A
+        r = self._call()
+        self.assertAlmostEqual(r.flux_webers, expected, delta=0.01 * expected)
+        self.assertAlmostEqual(r.mutual_inductance_nh, expected * 1e9,
+                               delta=0.01 * expected * 1e9)
+
+    def test_flux_density_stats_not_degenerate(self):
+        # Old code returned avg == max == |B_center| by construction.
+        r = self._call()
+        self.assertGreater(r.flux_density_max_mt, r.flux_density_avg_mt)
+
+    def test_signed_flux_cancels_by_symmetry(self):
+        # axis='y': face spans (x, z) at y=4; By is odd in z, so the NET
+        # signed flux vanishes exactly on the symmetric midpoint grid —
+        # the old magnitude-based code could never produce this.
+        r = self._call(axis="y")
+        self.assertAlmostEqual(r.flux_webers, 0.0, delta=1e-13)
+        self.assertGreater(r.flux_density_max_mt, 0.0)
+
+    def test_mutual_inductance_is_current_independent(self):
+        # M = Φ/I must not depend on the (linear) excitation current.
+        r1, r3 = self._call(current_a=1.0), self._call(current_a=3.0)
+        self.assertAlmostEqual(r3.mutual_inductance_nh,
+                               r1.mutual_inductance_nh, delta=1e-6)
+        self.assertAlmostEqual(r3.flux_webers / r1.flux_webers, 3.0,
+                               delta=0.01)
+
+    def test_circular_mask_scales_flux(self):
+        # Disc of r=1mm inside the 2×2mm face captures ≈ π/4 of the flux
+        # when B is near-uniform (wire far away at y≈-104mm).
+        far = dict(y_min=103, y_max=105)
+        rf = self._call(**far)
+        rd = self._call(radius_mm=1.0, **far)
+        ratio = rd.flux_webers / rf.flux_webers
+        self.assertAlmostEqual(ratio, np.pi / 4, delta=0.02)
+
+    def test_degenerate_region_returns_zero_flux(self):
+        sensor = SensorRegion("s", x_min=1, x_max=1, y_min=3, y_max=5,
+                              z_min=-1, z_max=1)
+        r = compute_b_field_from_current(
+            mesh_x=np.linspace(-5, 5, 50), mesh_y=np.linspace(-5, 5, 50),
+            mesh_z=np.linspace(-2, 2, 20), current_a=1.0,
+            trace_points=list(self.WIRE), trace_z_mm=0.0, trace_width_mm=0.3,
+            sensor_region=sensor)
+        self.assertAlmostEqual(r.flux_webers, 0.0)
+        self.assertAlmostEqual(r.flux_density_max_mt, 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

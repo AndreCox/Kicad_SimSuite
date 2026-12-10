@@ -69,10 +69,11 @@ class CurrentSensorResult:
     b_center_mt: float  # millitesla
     b_center_vector: tuple[float, float, float]  # (Bx, By, Bz) in Tesla
 
-    # Flux through sensor region
+    # Flux through the sensor face (net signed ∫B·n̂ dA; M = Φ/I, sign =
+    # orientation) and face field statistics (mean/max |B|) — audit §8.
     flux_webers: float
-    flux_density_avg_mt: float  # average B over sensor region
-    flux_density_max_mt: float
+    flux_density_avg_mt: float  # mean |B| over the sensor face, mT
+    flux_density_max_mt: float  # max |B| over the sensor face, mT
 
     # Mutual inductance
     mutual_inductance_nh: float  # nanohenries
@@ -165,6 +166,120 @@ def _coerce_segments(trace_points: list) -> list:
         return [(tuple(a), tuple(b)) for a, b in trace_points]
     return [(tuple(trace_points[i]), tuple(trace_points[i + 1]))
             for i in range(len(trace_points) - 1)]
+
+
+def _b_field_vectors_pt(
+    segments: list,
+    current_a: float,
+    trace_z_m: float,
+    pts_m: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Closed-form finite-segment Biot-Savart at N arbitrary points.
+
+    Vectorised over ``pts_m`` — shape ``(N, 3)``, metres, absolute
+    coordinates.  ``segments`` is a :func:`_coerce_segments` output (2-D
+    copper geometry in the plane ``z = trace_z_m``, metres).  Returns
+    ``(Bx, By, Bz)`` in tesla.  Shared by :func:`b_field_grid_mt` and the
+    sensor-flux integration in :func:`compute_b_field_from_current` so the
+    two cannot drift apart.  Same guards as the scalar centre-point loop:
+    zero-length segments are skipped and points within 1 nm of a wire axis
+    contribute nothing rather than a singular value.
+    """
+    mu0 = 4 * np.pi * 1e-7  # H/m
+    px, py, pz = pts_m[:, 0], pts_m[:, 1], pts_m[:, 2]
+    Bx = np.zeros_like(px)
+    By = np.zeros_like(px)
+    Bz = np.zeros_like(px)
+
+    for (x1, y1), (x2, y2) in segments:
+        dx = x2 - x1
+        dy = y2 - y1
+        seg_len = np.hypot(dx, dy)
+        if seg_len < 1e-12:
+            continue
+        ux, uy = dx / seg_len, dy / seg_len  # wire direction (uz = 0)
+
+        # Endpoint-to-point vectors; z is relative to the trace plane.
+        r1x, r1y, r1z = px - x1 * 1e-3, py - y1 * 1e-3, pz - trace_z_m
+        r2x, r2y = px - x2 * 1e-3, py - y2 * 1e-3
+        n1 = np.sqrt(r1x**2 + r1y**2 + r1z**2)
+        n2 = np.sqrt(r2x**2 + r2y**2 + r1z**2)
+
+        cos_a1 = np.divide(ux * r1x + uy * r1y, n1,
+                           out=np.zeros_like(n1), where=n1 > 1e-12)
+        cos_a2 = np.divide(ux * r2x + uy * r2y, n2,
+                           out=np.zeros_like(n2), where=n2 > 1e-12)
+
+        # Perpendicular vector from the wire axis to each point.
+        proj = ux * r1x + uy * r1y
+        dpx, dpy, dpz = r1x - proj * ux, r1y - proj * uy, r1z
+        d = np.sqrt(dpx**2 + dpy**2 + dpz**2)
+
+        # u x d_perp with uz = 0: (uy*dpz, -ux*dpz, ux*dpy - uy*dpx)
+        cross_x = uy * dpz
+        cross_y = -ux * dpz
+        cross_z = ux * dpy - uy * dpx
+
+        factor = np.divide(
+            mu0 * current_a * (cos_a1 - cos_a2),
+            4 * np.pi * np.maximum(d, 1e-9) ** 2,
+            out=np.zeros_like(d),
+            where=d > 1e-9,
+        )
+        Bx += factor * cross_x
+        By += factor * cross_y
+        Bz += factor * cross_z
+
+    return Bx, By, Bz
+
+
+def _sensor_face_grid(region: SensorRegion, n_cells: int = 64) -> dict | None:
+    """Midpoint-quadrature grid over a sensor region's flux-capture face.
+
+    The face is perpendicular to ``region.axis`` ("x"/"y"/"z") and passes
+    through the region centre along that axis.  When ``radius_mm`` > 0 the
+    face is masked to a disc (annulus if ``inner_radius_mm`` > 0) centred
+    on the in-face bounding-box centre.  Returns ``None`` for a
+    degenerate (zero-extent) region.  Keys:
+
+    ``pts_mm``   (N, 3) array — face-point coordinates in mm
+    ``mask``     (N,) bool — quadrature cells inside the mask
+    ``cell_mm2`` float — area of one cell in mm²
+    """
+    ext = ((region.x_min, region.x_max),
+           (region.y_min, region.y_max),
+           (region.z_min, region.z_max))
+    axis = (region.axis or "z").lower()
+    if axis not in ("x", "y", "z"):
+        axis = "z"
+    fixed_idx = {"x": 0, "y": 1, "z": 2}[axis]
+    ia, ib = (i for i in range(3) if i != fixed_idx)
+
+    (a_min, a_max), (b_min, b_max) = ext[ia], ext[ib]
+    if a_max - a_min <= 0 or b_max - b_min <= 0:
+        return None
+
+    da = (a_max - a_min) / n_cells
+    db = (b_max - b_min) / n_cells
+    a_c = a_min + (np.arange(n_cells) + 0.5) * da
+    b_c = b_min + (np.arange(n_cells) + 0.5) * db
+    A, B = np.meshgrid(a_c, b_c)  # (n_cells, n_cells) cell centres
+
+    pts = np.empty((n_cells * n_cells, 3))
+    pts[:, fixed_idx] = sum(ext[fixed_idx]) / 2
+    pts[:, ia] = A.ravel()
+    pts[:, ib] = B.ravel()
+
+    mask = np.ones(A.size, dtype=bool)
+    if region.radius_mm > 0:
+        ca = (a_min + a_max) / 2
+        cb = (b_min + b_max) / 2
+        rho2 = (A.ravel() - ca) ** 2 + (B.ravel() - cb) ** 2
+        mask = rho2 <= region.radius_mm ** 2
+        if region.inner_radius_mm > 0:
+            mask &= rho2 >= region.inner_radius_mm ** 2
+
+    return {"pts_mm": pts, "mask": mask, "cell_mm2": da * db}
 
 
 def compute_b_field_from_current(
@@ -272,14 +387,40 @@ def compute_b_field_from_current(
     b_center = np.sqrt(bx_total ** 2 + by_total ** 2 + bz_total ** 2)
     b_center_mt = b_center * 1e3  # T -> mT
 
-    # Flux through sensor region (approximate: B_avg * area)
-    area_m2 = ((sensor_region.x_max - sensor_region.x_min) *
-               (sensor_region.y_max - sensor_region.y_min)) * 1e-6  # mm² -> m²
-    flux = b_center * area_m2
-    flux_density_avg_mt = b_center_mt
-    flux_density_max_mt = b_center_mt  # analytical: uniform across region
+    # Flux through the sensor face: a real surface integral of B·n̂ over the
+    # face perpendicular to sensor_region.axis (through the region centre),
+    # masked to a disc/annulus when radius_mm is set, by the midpoint rule
+    # on a fixed grid — converged to well under 1% at 64 cells (closed-form
+    # check in tests/test_app.py).  Audit §8: this replaces the old crude
+    # |B_center| × bounding-box-area, which ignored the sensor axis, shape
+    # and field variation.  flux_webers is the NET SIGNED flux, so
+    # mutual_inductance_nh = Φ/I is the definitionally correct mutual
+    # inductance (sign = orientation).  flux_density_avg/max are honest
+    # region statistics (mean/max |B| over the face) — no longer two copies
+    # of the centre value.
+    face = _sensor_face_grid(sensor_region)
+    if face is None:
+        flux = 0.0
+        flux_density_avg_mt = 0.0
+        flux_density_max_mt = 0.0
+    else:
+        Bx, By, Bz = _b_field_vectors_pt(
+            segments, current_a, trace_z_mm * 1e-3, face["pts_mm"] * 1e-3)
+        axis_norm = (sensor_region.axis or "z").lower()
+        if axis_norm not in ("x", "y", "z"):
+            axis_norm = "z"
+        b_normal = (Bx, By, Bz)[{"x": 0, "y": 1, "z": 2}[axis_norm]]
+        b_mag = np.sqrt(Bx**2 + By**2 + Bz**2)
+        mask = face["mask"]
+        flux = float(np.sum(b_normal[mask])) * face["cell_mm2"] * 1e-6
+        if mask.any():
+            flux_density_avg_mt = float(np.mean(b_mag[mask])) * 1e3
+            flux_density_max_mt = float(np.max(b_mag[mask])) * 1e3
+        else:
+            flux_density_avg_mt = 0.0
+            flux_density_max_mt = 0.0
 
-    # Mutual inductance: M = Phi / I
+    # Mutual inductance: M = Phi / I (signed)
     mutual_h = flux / current_a if abs(current_a) > 1e-12 else 0.0
     mutual_nh = mutual_h * 1e9
 
@@ -316,67 +457,25 @@ def b_field_grid_mt(
     """B-field magnitude (mT) on an XY evaluation grid — visualization helper.
 
     Closed-form finite-segment Biot-Savart (same physics as
-    :func:`compute_b_field_from_current`), vectorized over the grid.
-    Returns shape ``(len(y_grid), len(x_grid))``.  ``trace_points`` accepts
-    the same two forms as :func:`compute_b_field_from_current` (segment list
-    or flat polyline — see :func:`_coerce_segments`).
+    :func:`compute_b_field_from_current`), vectorised over the grid via the
+    shared :func:`_b_field_vectors_pt` evaluator.  Returns shape
+    ``(len(y_grid), len(x_grid))``.  ``trace_points`` accepts the same two
+    forms as :func:`compute_b_field_from_current` (segment list or flat
+    polyline — see :func:`_coerce_segments`).
     """
     segments = _coerce_segments(trace_points)
     if not segments:
         return np.zeros((len(y_grid), len(x_grid)))
 
-    mu0 = 4 * np.pi * 1e-7  # H/m
     X, Y = np.meshgrid(x_grid, y_grid)  # (ny, nx), mm
-
-    # Sensor position relative to the trace plane, in meters.
-    px = X * 1e-3
-    py = Y * 1e-3
-    pz = np.full_like(px, (z_eval_mm - trace_z_mm) * 1e-3)
-
-    Bx = np.zeros_like(px)
-    By = np.zeros_like(px)
-    Bz = np.zeros_like(px)
-
-    for (x1, y1), (x2, y2) in segments:
-        dx = x2 - x1
-        dy = y2 - y1
-        seg_len = np.hypot(dx, dy)
-        if seg_len < 1e-12:
-            continue
-        ux, uy = dx / seg_len, dy / seg_len  # wire direction (uz = 0)
-
-        # Endpoint-to-sensor vectors (trace plane at z = 0 reference).
-        r1x, r1y, r1z = px - x1 * 1e-3, py - y1 * 1e-3, pz
-        r2x, r2y, r2z = px - x2 * 1e-3, py - y2 * 1e-3, pz
-        n1 = np.sqrt(r1x**2 + r1y**2 + r1z**2)
-        n2 = np.sqrt(r2x**2 + r2y**2 + r2z**2)
-
-        cos_a1 = np.divide(ux * r1x + uy * r1y, n1,
-                           out=np.zeros_like(n1), where=n1 > 1e-12)
-        cos_a2 = np.divide(ux * r2x + uy * r2y, n2,
-                           out=np.zeros_like(n2), where=n2 > 1e-12)
-
-        # Perpendicular vector from the wire axis to each grid point.
-        proj = ux * r1x + uy * r1y
-        dpx, dpy, dpz = r1x - proj * ux, r1y - proj * uy, r1z
-        d = np.sqrt(dpx**2 + dpy**2 + dpz**2)
-
-        # u x d_perp with uz = 0:  (uy*dpz, -ux*dpz, ux*dpy - uy*dpx)
-        cross_x = uy * dpz
-        cross_y = -ux * dpz
-        cross_z = ux * dpy - uy * dpx
-
-        factor = np.divide(
-            mu0 * current_a * (cos_a1 - cos_a2),
-            4 * np.pi * np.maximum(d, 1e-9) ** 2,
-            out=np.zeros_like(d),
-            where=d > 1e-9,
-        )
-        Bx += factor * cross_x
-        By += factor * cross_y
-        Bz += factor * cross_z
-
-    return np.sqrt(Bx**2 + By**2 + Bz**2) * 1e3  # T -> mT
+    pts = np.empty((X.size, 3))
+    pts[:, 0] = X.ravel()
+    pts[:, 1] = Y.ravel()
+    pts[:, 2] = z_eval_mm
+    Bx, By, Bz = _b_field_vectors_pt(
+        segments, current_a, trace_z_mm * 1e-3, pts * 1e-3)
+    mag = np.sqrt(Bx**2 + By**2 + Bz**2).reshape(X.shape)
+    return mag * 1e3  # T -> mT
 
 
 def compute_b_field_fdtd(

@@ -266,10 +266,19 @@ real device sensitivity, or drop the µV number and report B and flux only.
 
 ## 8. Flux / mutual inductance / coupling coefficient — Medium
 
-- Analytical-path flux = `|B_center| × bounding-box area`, axis ignored
-  (docstring admits "uniform across the region"); `flux_density_max` equals
-  the average by construction. Crude but labelled; the FDTD path integrates
-  the normal component properly.
+- ~~Analytical-path flux = `|B_center| × bounding-box area`, axis ignored~~
+  **FIXED (2026-12-10, iteration #10)** — the analytical path now performs a
+  real surface integral of B·n̂ over the sensor face (perpendicular to
+  `SensorRegion.axis`, through the region centre, disc/annulus-masked when
+  `radius_mm` is set, 64-cell midpoint rule; converged to 0.004 % against
+  the infinite-wire closed form Φ = µ₀IL·ln(y₂/y₁)/2π — see
+  `TestSensorFluxIntegration`). `flux_webers` is the net signed flux, so
+  M = Φ/I carries sign/orientation and is current-independent;
+  `flux_density_avg/max` are honest mean/max |B| over the face (no longer
+  two copies of |B_center|). `b_field_grid_mt` was refactored onto the same
+  shared vectorised evaluator (`_b_field_vectors_pt`) — bit-identical output
+  vs the pre-refactor baseline. The FDTD path already integrated the normal
+  component properly.
 - `coupling_coefficient = min(|M_nH|/1000, 1.0)` is **not** a coupling
   coefficient — k = M/√(L₁L₂). It is an ad-hoc normalization that saturates
   at 1.0 for any M ≥ 1 µH. **Removed in this commit** (no consumers); if a
@@ -760,6 +769,42 @@ same centred geometry as §18 (`ax` unchanged, naxes=2).
 **Not affected:** the PI panel — it discovers rails with `PowerTreeDetector`
 (`NET_VOLTAGE_HINTS`, already case-insensitive and covering `+12V`/`+3.3V`/
 `VIN`/`GND`), not `power_nets()`.
+
+## 21. EM panel sensor placement — origin-pinned sensors measured empty space → FIXED (2026-12-10)
+
+Found during iteration #10 while validating the §8 flux fix on the real
+PDB: both analytical EM-panel paths (`_run_analytical_fields`,
+`_run_current_sensor`) hard-coded the `SensorRegion` and solver mesh to the
+**board origin** (x/y ∈ ±5 mm / ±10 mm), while trace coordinates are
+**absolute board coordinates**. The +12 V net's copper bounding box is
+centred at (163.3, 84.9) mm — ~185 mm from the origin — so the panel's
+"B-field", flux, mutual-inductance and Hall-plate readouts were measuring
+empty space (≈0.000 mT, M ≈ 0.0 nH) for any net that does not cross
+(0, 0). The field-map *drawing* was unaffected (`_plot_field_map` already
+centres its grid on the copper bbox — §18).
+
+**Fix:** `_seg_bbox_center()` centres both the sensor region and the solver
+mesh on the selected copper's XY bounding box (field-map sensor ±5 mm,
+z 0–1 mm; Hall plate ±2 mm at the user's offset). Log label corrected to
+"B-field at sensor centre (z=0.5 mm)" — the old "at 5 mm" described the
+distance from the board origin, not from the trace.
+
+**Verification (real +12 V, 51 segments, 0.6 mm wide):**
+
+- Before: B_center ≈ 0.0000 mT, flux ≈ −2e−12 Wb (numerical dust).
+- After: field-map sensor B_center = 0.035 mT, Φ = 2.82e−9 Wb,
+  M = 2.82 nH, avg = 0.112 / max = 0.408 mT; Hall plate @1 mm
+  B_center = 0.034 mT, M = 0.58 nH.
+- Xvnc click-through re-run: net selection, map geometry (ax identical to
+  pre-fix), figure output — EXIT=0; vision check confirms the heatmap is
+  centred on the real copper with no artifacts.
+- Suite 328 → 334 passed (6 new §8 flux tests); ruff clean.
+
+**Remaining limitation (documented, not patched):** the analytical path
+treats every segment of a net as carrying the full net current (Kirchhoff
+division between branches is not modelled) — the same simplification as
+§18's overlay physics; adequate for field-shape and order-of-magnitude
+mutual estimates, not for branch-current-accurate sensor calibration.
 
 ## Sources
 
