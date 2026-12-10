@@ -10,7 +10,7 @@ Verdict summary:
 
 | Area | Verdict | Severity |
 |---|---|---|
-| PI / IR-drop solver + electro-thermal | **Accurate**, analytically validated | — |
+| PI / IR-drop solver + electro-thermal | **Accurate**, analytically validated (T1–T7 battery, §11) | Low → fixed |
 | S-parameter TDR + group delay | **Accurate**, matches vendor guidance | — |
 | Eye diagram — convolution method | **Accurate** (standard PRBS⊛S21 approach) | — |
 | Eye diagram — metric definitions | Deviates from industry (3σ / BER) definitions | Medium |
@@ -280,7 +280,8 @@ real device sensitivity, or drop the µV number and report B and flux only.
 - Crosstalk UI/log output now carries an "order-of-magnitude estimate"
   caveat until the model is rewritten (§5).
 - Verified accurate and left unchanged: test count (257 passing after this
-  commit's 8 new accuracy regressions), PDB IR-drop
+  commit's 8 new accuracy regressions; 265 after the §11 thermal battery),
+  PDB IR-drop
   numbers (KCL residuals, node counts — re-verified in the Dec 9 run),
   hero-GIF provenance, "Crosstalk estimation" feature wording, port reference
   impedance 50 Ω (standard S-parameter reference, not a claim about the demo
@@ -296,6 +297,44 @@ real device sensitivity, or drop the µV number and report B and flux only.
 - Skin-depth formula: δ = √(2/(2πfμ₀σ)) — verified 66.1 µm @ 1 MHz,
   6.6 µm @ 100 MHz, 2.1 µm @ 1 GHz for copper (σ = 5.8e7 S/m).
 - KCL closure and 1D analytical validation of the FDM solver.
+
+## 11. Loop iteration #1 addendum (2026-12-10) — thermal battery + fix
+
+Continuing the "100% accurate" verification pass after the main audit.
+
+**Thermal solver analytical battery (T1–T7)** — `tests/test_thermal_analytical.py`:
+
+- T1 single layer, uniform power: exact T = T_amb + pg/(2h) = 35.0 °C;
+  solver 34.999950 (err 5e-5).
+- T2 two layers, symmetric: exact 45.0 °C; solver 44.999800 (err 2e-4).
+- T2b two layers, power only in top (2×2 per-column analytic):
+  T_top 35.033123 / T_bot 34.966677 vs analytic 35.033223 / 34.966777
+  (err 1e-4, regularization-limited).
+- T3 non-uniform power: global conservation ΣP = Σ convection, rel err 5e-6.
+- T4 linearity: 2× power → 2× ΔT to 7e-12.
+- T5 two-cell row, 2×2 nodal analytic: err 5e-5.
+- T6 mirror symmetry: 2e-14.
+
+**Defect found + fixed: lateral-conductance axis transposition.**
+`thermal.py` computed both lateral conductance values correctly but applied
+them to the wrong grid-axis blocks: the east block (axis-1 steps, spacing dy,
+face dx) received k·t·dy/dx instead of k·t·dx/dy, and the south block
+(axis-0 steps) the reverse. Invisible for square cells (dx = dy) — which is
+why T1–T2b passed pre-fix — but `PIMesher` generally produces dx ≠ dy (each
+axis divided by the target cell size, remainder spread), so board-scale runs
+carried a small orientation error. T7 (dx = 2 mm, dy = 1 mm, exactly
+assembled 4-node reference) confirmed: pre-fix the solver matched the
+transposed reference to 3e-6 and deviated from the correct one by 5.5e-3;
+post-fix it matches the correct reference to 3e-6. `mesher.py` (electrical
+assembly, `g_edge` uses dy/dx for `_di != 0`) and `solver.py` (power
+post-processing) were checked and are correctly oriented — the fix is
+confined to `thermal.py` (`g_east`/`g_south`).
+
+**Cosmetic:** internal `solver_method` label `'cg_ilutp'` → `'cg_ilut'`
+(thermal.py, solver.py), matching the documented "ILUT (scipy spilu)"
+wording.
+
+Suite after this iteration: **265 passed**, 1 skipped, 2 deselected.
 
 ## Sources
 

@@ -350,8 +350,13 @@ class PIThermalSolver:
         for li in range(n_layers):
             lid = layer_ids[li]
             thick_m = thick_map.get(lid, 0.035) * 1e-3
-            g_lat_x = k_cu * thick_m * dy / dx  # east-west
-            g_lat_y = k_cu * thick_m * dx / dy  # north-south
+            # Grid axes: axis 0 = x (spacing dx), axis 1 = y (spacing dy).
+            # The east block couples axis-1 steps (spacing dy, face dx)
+            # -> k*t*dx/dy; the south block couples axis-0 steps (spacing
+            # dx, face dy) -> k*t*dy/dx. Same convention as the electrical
+            # assembly in mesher.py (g_edge uses dy/dx for _di != 0).
+            g_east = k_cu * thick_m * dx / dy
+            g_south = k_cu * thick_m * dy / dx
 
             mask = layer_copper_masks[li]
             nidx = node_index[li]  # (nx, ny)
@@ -369,17 +374,17 @@ class PIThermalSolver:
                 # Diagonal self
                 rows.append(r_e)
                 cols.append(c_e)
-                vals.append(np.full(len(r_e), -g_lat_x))
+                vals.append(np.full(len(r_e), -g_east))
                 rows.append(c_e)
                 cols.append(r_e)
-                vals.append(np.full(len(c_e), -g_lat_x))
+                vals.append(np.full(len(c_e), -g_east))
                 # Off-diagonal
                 rows.append(r_e)
                 cols.append(r_e)
-                vals.append(np.full(len(r_e), g_lat_x))
+                vals.append(np.full(len(r_e), g_east))
                 rows.append(c_e)
                 cols.append(c_e)
-                vals.append(np.full(len(c_e), g_lat_x))
+                vals.append(np.full(len(c_e), g_east))
 
             # South neighbors: cell (i,j) connected to (i+1,j)
             south_valid = mask[:-1, :] & mask[1:, :]
@@ -392,16 +397,16 @@ class PIThermalSolver:
                 c_s = n_south[south_valid]
                 rows.append(r_s)
                 cols.append(c_s)
-                vals.append(np.full(len(r_s), -g_lat_y))
+                vals.append(np.full(len(r_s), -g_south))
                 rows.append(c_s)
                 cols.append(r_s)
-                vals.append(np.full(len(c_s), -g_lat_y))
+                vals.append(np.full(len(c_s), -g_south))
                 rows.append(r_s)
                 cols.append(r_s)
-                vals.append(np.full(len(r_s), g_lat_y))
+                vals.append(np.full(len(r_s), g_south))
                 rows.append(c_s)
                 cols.append(c_s)
-                vals.append(np.full(len(c_s), g_lat_y))
+                vals.append(np.full(len(c_s), g_south))
 
             # Power dissipation (diagonal RHS contribution)
             pg = power_grids[lid]
@@ -534,7 +539,7 @@ class PIThermalSolver:
             try:
                 ilu = spilu(K_csr, drop_tol=1e-4, fill_factor=20)
                 M = LinearOperator((n_nodes, n_nodes), matvec=ilu.solve)
-                solver_method = 'cg_ilutp'
+                solver_method = 'cg_ilut'
             except Exception:
                 M = diags(1.0 / K_csr.diagonal(), 0, shape=(n_nodes, n_nodes))
                 solver_method = 'cg_jacobi'

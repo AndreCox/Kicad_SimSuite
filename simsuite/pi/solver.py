@@ -487,7 +487,7 @@ class PISolver:
                     (n_active, n_active),
                     matvec=ilu.solve,
                 )
-                solver_method = 'cg_ilutp'
+                solver_method = 'cg_ilut'
             except Exception:
                 # Fallback to diagonal (Jacobi) if ILU fails
                 M = spdiags(1.0 / G.diagonal(), 0, n_active, n_active)
