@@ -395,18 +395,28 @@ class EMSimulationPanel(wx.Panel):
             f"({ts.n_ports}-port, {len(ts.freq_hz)} points).\n")
 
     def _plot_field_map(
-        self, net_name: str, trace_points: list, current_a: float,
+        self, net_name: str, trace_segments: list, current_a: float,
         z_eval_mm: float,
     ) -> None:
-        """Heatmap of |B| (mT) on the XY plane at the sensor height."""
-        if self._field_canvas is None or len(trace_points) < 2:
+        """Heatmap of |B| (mT) on the XY plane at the sensor height.
+
+        ``trace_segments`` is the net's copper geometry as a list of
+        ``((x1,y1),(x2,y2))`` segments.  The overlay draws every real segment
+        on its own (a ``LineCollection``) — never a single polyline through the
+        segment *start*-points, which for a branched or multi-layer net
+        stitches unrelated tracks together with artificial straight jumps (the
+        "red scribbles" bug) and hands the field solver a fictitious current
+        path instead of the real copper.
+        """
+        if self._field_canvas is None or not trace_segments:
             return
-        xs = [p[0] for p in trace_points]
-        ys = [p[1] for p in trace_points]
+        # Grid extent from every segment endpoint (all real copper coords).
+        xs = [c for seg in trace_segments for c in (seg[0][0], seg[1][0])]
+        ys = [c for seg in trace_segments for c in (seg[0][1], seg[1][1])]
         margin = 8.0
         xg = np.linspace(min(xs) - margin, max(xs) + margin, 160)
         yg = np.linspace(min(ys) - margin, max(ys) + margin, 160)
-        B = b_field_grid_mt(trace_points, 0.0, current_a, xg, yg, z_eval_mm)
+        B = b_field_grid_mt(trace_segments, 0.0, current_a, xg, yg, z_eval_mm)
 
         ax = self._field_canvas._axes
         ax.clear()
@@ -420,8 +430,12 @@ class EMSimulationPanel(wx.Panel):
             extent=[xg[0], xg[-1], yg[0], yg[-1]],
             norm=LogNorm(vmin=vmax * 1e-4, vmax=vmax), cmap="viridis",
         )
-        ax.plot(xs, ys, "r-", lw=1.2,
-                label=f"{net_name} ({current_a:.2f} A)")
+        # Real-copper overlay: one line per segment, no connecting jumps.
+        from matplotlib.collections import LineCollection
+        ax.add_collection(LineCollection(
+            [[p1, p2] for p1, p2 in trace_segments],
+            colors="red", linewidths=1.2,
+            label=f"{net_name} ({current_a:.2f} A)"))
         # Create the colorbar ONCE and re-bind the mappable afterwards:
         # fig.colorbar(im, ax=ax) steals space from ax (make_axes) and
         # cbar.remove() never restores it, so recreating per run shrank
@@ -682,15 +696,18 @@ class EMSimulationPanel(wx.Panel):
             )
             trace_z = 0.0  # top layer
             current_a = 1.0
-            pts = ([seg.start_mm for seg in net.segments]
-                   + [net.segments[-1].end_mm])
+            # Real copper geometry: each track segment as an independent
+            # current-carrying wire (a net is a graph, not one path — see
+            # field_calculator._coerce_segments).  The old start-point
+            # polyline fed the solver fictitious straight jumps.
+            segs = [(seg.start_mm, seg.end_mm) for seg in net.segments]
 
             result = compute_b_field_from_current(
                 mesh_x=np.linspace(-10, 10, 200),
                 mesh_y=np.linspace(-10, 10, 200),
                 mesh_z=np.linspace(0, 2, 50),
                 current_a=current_a,
-                trace_points=pts,
+                trace_points=segs,
                 trace_z_mm=trace_z,
                 trace_width_mm=w,
                 sensor_region=sensor,
@@ -701,7 +718,7 @@ class EMSimulationPanel(wx.Panel):
             wx.CallAfter(self._log,
                 f"  Mutual inductance: {result.mutual_inductance_nh:.1f} nH\n")
             if first_field is None:
-                first_field = (net_name, pts, current_a, 0.5)
+                first_field = (net_name, segs, current_a, 0.5)
 
         if first_field is not None:
             wx.CallAfter(self._plot_field_map, *first_field)
@@ -745,22 +762,21 @@ class EMSimulationPanel(wx.Panel):
                 axis="z",
             )
             trace_z = 0.0
-            pts = ([seg.start_mm for seg in net.segments]
-                   + [net.segments[-1].end_mm])
+            segs = [(seg.start_mm, seg.end_mm) for seg in net.segments]
 
             result = compute_b_field_from_current(
                 mesh_x=np.linspace(-10, 10, 200),
                 mesh_y=np.linspace(-10, 10, 200),
                 mesh_z=np.linspace(0, 10, 100),
                 current_a=current_a,
-                trace_points=pts,
+                trace_points=segs,
                 trace_z_mm=trace_z,
                 trace_width_mm=net.avg_width_mm or 0.3,
                 sensor_region=sensor,
             )
             result.trace_net_name = net_name
             if first_field is None:
-                first_field = (net_name, pts, current_a, offset)
+                first_field = (net_name, segs, current_a, offset)
 
             wx.CallAfter(self._log,
                 f"  B-field at sensor: {result.b_center_mt:.3f} mT\n")

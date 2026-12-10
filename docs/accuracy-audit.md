@@ -626,6 +626,49 @@ stands: keep the PML budget at or below the mesh-line count per direction
 Z0 verdict (§16) is unaffected: quote closed-form Z0, use FDTD for fields
 and timing.
 
+## 18. EM field-map trace overlay — input-geometry bug (Critical) → FIXED (2026-12-10)
+
+**Symptom (user-reported).** The EM panel's |B| field map drew the selected
+net as a tangle of long straight red lines "scribbled" across empty space
+instead of following the copper.
+
+**Root cause — not the solver, the input.** §6's Biot-Savart physics is
+correct and exactly additive per straight segment. The bug was in how the EM
+panel built the conductor geometry it fed the solver *and* drew as the
+overlay: `pts = [seg.start_mm for seg in net.segments] + [last.end_mm]` — a
+single polyline through every segment's **start** point in board-storage
+order. A PCB net is a *graph* of copper (branches, vias, multiple layers),
+not one ordered path, and `TraceExtractor.get_net` returns segments in
+storage order with no connectivity chaining. Measured on the demo PDB +12V
+net: 51 segments across 2 copper layers, only **4/50** consecutive pairs
+actually meet end→start, so the start-point polyline makes **46 artificial
+jumps (max 31.3 mm)** — **605.8 mm drawn for 65.5 mm of real copper (9.25×)**.
+
+**Two consequences.** (1) *Visual:* the overlay scribbles. (2) *Physical:*
+the same `pts` list is passed to `compute_b_field_from_current` /
+`b_field_grid_mt`, which treat each consecutive pair as a current-carrying
+segment — so the field map was the B-field of a fictitious zig-zag, not the
+real copper. Quantified on +12V (1 A, z = 0.5 mm): the fake path inflated
+|B| ≈ 2× (max 866 → 450 mT, mean 68 → 37 mT) and changed the field at
+**14269/14400 grid points (99%)**.
+
+**Fix.** New `field_calculator._coerce_segments` normalises trace geometry
+to a list of `((x1,y1),(x2,y2))` segments, accepting either a segment list
+(the physically correct form — each copper segment is an independent
+current-carrying wire, fields superposing) or a legacy flat polyline
+(consecutive pairs; exact only for one ordered path, so existing tests and
+`render_em_sensor_figures.py` are unaffected). Both EM-panel call sites now
+pass `[(seg.start_mm, seg.end_mm) for seg in net.segments]` (verified
+**51/51 == real copper**), and `_plot_field_map` draws the overlay as a
+`LineCollection` of the real segments — no connecting jumps.
+
+**Verification.** Suite 321 passed (flat-polyline tests unchanged); real
+click-through on +12V (Coreless-Current-Sensor mode, real wx events, Xvnc):
+overlay now a coherent orthogonal routing with no jumps, axes position
+identical to the centred post-colorbar geometry (L = R = 0.343), horizontal
+colorbar intact; before/after rendered side by side and vision-confirmed.
+This is an *input* bug — §6's per-segment Biot-Savart remains accurate.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note

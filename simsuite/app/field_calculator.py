@@ -141,6 +141,32 @@ def extract_field_slice(
     )
 
 
+def _coerce_segments(trace_points: list) -> list:
+    """Normalise trace geometry to a list of ``((x1,y1),(x2,y2))`` segments.
+
+    Accepts two input forms:
+
+    * **list of segments** ``[((x1,y1),(x2,y2)), ...]`` — the exact copper
+      geometry of a net.  This is the physically correct input: a PCB net is
+      a *graph* of copper segments (branches, vias, multiple layers), not
+      necessarily a single path, and each segment carries the trace current
+      with the fields superposing (Biot-Savart).
+    * **flat polyline** ``[(x1,y1),(x2,y2), ...]`` — consecutive pairs are
+      treated as segments (legacy form; exact only for one ordered path).
+
+    The form is detected from the first element: a segment's first element is
+    itself a point tuple, whereas a flat polyline's is a scalar coordinate.
+    """
+    if not trace_points:
+        return []
+    first = trace_points[0]
+    if (isinstance(first, (tuple, list)) and len(first) == 2
+            and isinstance(first[0], (tuple, list))):
+        return [(tuple(a), tuple(b)) for a, b in trace_points]
+    return [(tuple(trace_points[i]), tuple(trace_points[i + 1]))
+            for i in range(len(trace_points) - 1)]
+
+
 def compute_b_field_from_current(
     mesh_x: np.ndarray,
     mesh_y: np.ndarray,
@@ -164,13 +190,14 @@ def compute_b_field_from_current(
     proximity-effect correction — see docs/accuracy-audit.md §6).
 
     Raises:
-        ValueError: if ``trace_points`` has fewer than 2 points (a field
-            cannot be computed from an empty or single-point trace).
+        ValueError: if ``trace_points`` describes no segment (an empty or
+            single-point trace carries no defined current path).
     """
-    if len(trace_points) < 2:
+    segments = _coerce_segments(trace_points)
+    if not segments:
         raise ValueError(
-            "compute_b_field_from_current requires at least 2 trace points "
-            f"(got {len(trace_points)}); an empty or single-point trace "
+            "compute_b_field_from_current requires at least one trace segment "
+            f"(got {len(trace_points)} points); an empty or single-point trace "
             "carries no defined current path."
         )
 
@@ -180,9 +207,7 @@ def compute_b_field_from_current(
     bx_total, by_total, bz_total = 0.0, 0.0, 0.0
     valid_segments = 0
 
-    for i in range(len(trace_points) - 1):
-        x1, y1 = trace_points[i]
-        x2, y2 = trace_points[i + 1]
+    for (x1, y1), (x2, y2) in segments:
         dx = x2 - x1
         dy = y2 - y1
         seg_len = np.hypot(dx, dy)
@@ -292,9 +317,12 @@ def b_field_grid_mt(
 
     Closed-form finite-segment Biot-Savart (same physics as
     :func:`compute_b_field_from_current`), vectorized over the grid.
-    Returns shape ``(len(y_grid), len(x_grid))``.
+    Returns shape ``(len(y_grid), len(x_grid))``.  ``trace_points`` accepts
+    the same two forms as :func:`compute_b_field_from_current` (segment list
+    or flat polyline — see :func:`_coerce_segments`).
     """
-    if len(trace_points) < 2:
+    segments = _coerce_segments(trace_points)
+    if not segments:
         return np.zeros((len(y_grid), len(x_grid)))
 
     mu0 = 4 * np.pi * 1e-7  # H/m
@@ -309,9 +337,7 @@ def b_field_grid_mt(
     By = np.zeros_like(px)
     Bz = np.zeros_like(px)
 
-    for i in range(len(trace_points) - 1):
-        x1, y1 = trace_points[i]
-        x2, y2 = trace_points[i + 1]
+    for (x1, y1), (x2, y2) in segments:
         dx = x2 - x1
         dy = y2 - y1
         seg_len = np.hypot(dx, dy)
