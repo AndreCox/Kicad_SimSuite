@@ -425,10 +425,16 @@ class EMSimulationPanel(wx.Panel):
         # Create the colorbar ONCE and re-bind the mappable afterwards:
         # fig.colorbar(im, ax=ax) steals space from ax (make_axes) and
         # cbar.remove() never restores it, so recreating per run shrank
-        # the plot on every click.
+        # the plot on every click.  Orientation is HORIZONTAL (strip below
+        # the map): a vertical colour bar glued to the right biases the
+        # aspect='equal' axes right (tight_layout leaves a huge dead left
+        # margin), while a horizontal bar lets tight_layout centre the map
+        # with balanced margins — and it never distorts the field shape.
         fig = self._field_canvas._fig
         if self._field_cbar is None or self._field_cbar.ax not in fig.axes:
-            self._field_cbar = fig.colorbar(im, ax=ax, label="|B| (mT)")
+            self._field_cbar = fig.colorbar(
+                im, ax=ax, orientation="horizontal",
+                fraction=0.046, pad=0.06, label="|B| (mT)")
         else:
             self._field_cbar.update_normal(im)
             self._field_cbar.set_label("|B| (mT)")
