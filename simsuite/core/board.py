@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -8,6 +9,32 @@ from kipy.board_types import BoardLayer, ZoneType, is_copper_layer
 from shapely.geometry import Polygon
 
 NM_TO_MM = 1e-6
+
+# Net-name patterns that identify a power/ground rail.  Matched
+# case-insensitively; the regex catches voltage-rail naming (+12V, +3.3V,
+# +3V3).  Extracted to module level so classification is unit-testable
+# without a live board (BoardData needs the KiCad API).  The old inline
+# list compared mixed-case keywords ('Vin') against an upper-cased name, so
+# 'Vin' could never match, and it had no +NNV / VOUT pattern — power rails
+# leaked into the signal-net lists (audit §20).
+_POWER_NET_KEYWORDS = (
+    'VCC', 'VDD', 'VSS', 'GND', 'GROUND', '3V3', '5V', '1V8', '1V2',
+    'VIN', 'VOUT', 'VBUS', 'V+', 'V-', 'VPH', 'VBAT',
+)
+_POWER_RAIL_RE = re.compile(r'^\+\d+(?:\.\d+)?V', re.IGNORECASE)  # +12V, +3.3V, +3V3, +5V
+
+
+def is_power_net_name(name: str) -> bool:
+    """True if *name* looks like a power/ground rail rather than a signal.
+
+    Case-insensitive keyword match plus a leading-voltage-rail pattern.
+    Conservative: signals such as ``CAN_H``, ``/MCU/CAN_TX``, ``S1`` or
+    ``Net-(U1-ISNS+)`` do not match.
+    """
+    if _POWER_RAIL_RE.match(name):
+        return True
+    upper = name.upper()
+    return any(kw in upper for kw in _POWER_NET_KEYWORDS)
 
 
 @dataclass
@@ -127,15 +154,13 @@ class BoardData:
         return names
 
     def power_nets(self) -> list[str]:
-        keywords = ['VCC', 'VDD', 'VSS', 'GND', '3V3', '5V', '1V8', 'Vin', 'V+', 'V-']
         power = []
         seen = set()
         for net in self._nets:
             if net.name in seen:
                 continue
             seen.add(net.name)
-            upper = net.name.upper()
-            if any(kw in upper for kw in keywords):
+            if is_power_net_name(net.name):
                 power.append(net.name)
         return power
 

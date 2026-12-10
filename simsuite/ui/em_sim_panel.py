@@ -237,11 +237,14 @@ class EMSimulationPanel(wx.Panel):
         if not self._board:
             return
         self._extractor = TraceExtractor(self._board)
-        signal_nets = self._extractor.extract_signal_nets()
+        # The EM panel simulates any trace — field maps, the coreless current
+        # sensor and S-parameters are all valid on power rails such as +12V —
+        # so list every net that has copper, not just signal nets.
+        sim_nets = self._extractor.nets_with_copper()
         self._net_list.Clear()
-        for net in signal_nets:
+        for net in sim_nets:
             self._net_list.Append(net)
-        self._log(f"Found {len(signal_nets)} signal nets.\n")
+        self._log(f"Found {len(sim_nets)} nets with copper traces.\n")
 
     def _on_net_toggled(self, event):
         self._selected_nets = [

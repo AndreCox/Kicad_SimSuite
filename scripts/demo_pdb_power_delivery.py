@@ -386,6 +386,19 @@ class PcbNewBridge:
         names |= {z.name for z in self._zones}
         return names
 
+    def net_names(self) -> list[str]:
+        """BoardData-compatible: every net name (cf. BoardData.net_names)."""
+        return sorted(self.nets)
+
+    def power_nets(self) -> list[str]:
+        """BoardData-compatible: power/ground rails by name.
+
+        Reuses the shipped classifier so this adapter and production agree
+        on what counts as a power net (audit §20).
+        """
+        from simsuite.core.board import is_power_net_name
+        return sorted(n for n in self.nets if is_power_net_name(n))
+
     @property
     def tracks(self):
         return self._tracks

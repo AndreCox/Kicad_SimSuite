@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from simsuite.core.board import LayerInfo, NetInfo
+from simsuite.core.board import LayerInfo, NetInfo, is_power_net_name
 from simsuite.si.crosstalk import CrosstalkAnalyzer, CrosstalkResult
 from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
 from simsuite.si.s_param import SParamAnalyzer
@@ -320,6 +320,41 @@ class TestCrosstalkAnalyzer(unittest.TestCase):
         self.ca.analyze_coupled_microstrip(0.3, 0.3, 0.8, 50)
         self.ca.analyze_coupled_microstrip(0.5, 1.0, 1.6, 100)
         self.assertEqual(len(self.ca.all_results), 2)
+
+
+class TestPowerNetClassification(unittest.TestCase):
+    """BoardData.power_nets() name classification (audit §20).
+
+    The old logic compared mixed-case keywords ('Vin') against an
+    upper-cased name, so 'Vin' could never match, and it had no +NNV-rail
+    or VOUT pattern — power rails (+12V, +3.3V, Vout, Vin) leaked into the
+    SI/EM panels' signal-net lists.
+    """
+
+    def test_vin_matches_case_insensitively(self):
+        for n in ('Vin', 'VIN', 'vin', 'VIn'):
+            self.assertTrue(is_power_net_name(n), n)
+
+    def test_voltage_rail_pattern(self):
+        for n in ('+12V', '+3.3V', '+5V', '+3V3', '+1V8', '+12v'):
+            self.assertTrue(is_power_net_name(n), n)
+
+    def test_vout_vbus_gnd(self):
+        for n in ('Vout', 'VOUT', 'Net-(U4-VOUT)', 'VBUS', 'GND', 'Ground',
+                  'GND1', 'VCC', 'VDD', 'VSS'):
+            self.assertTrue(is_power_net_name(n), n)
+
+    def test_signals_are_not_power(self):
+        for n in ('CAN_H', 'CAN_L', '/MCU/Alert', '/MCU/CAN_TX', 'S1', 'S6',
+                  'Current', 'Fault', 'TLM', 'Net-(Q1-G)', 'Net-(U1-FB)',
+                  'Net-(U1-ISNS+)', 'unconnected-(IC2-PA0-Pad7)', 'DQ0',
+                  'CLK'):
+            self.assertFalse(is_power_net_name(n), n)
+
+    def test_plus_prefix_without_voltage_is_signal(self):
+        # '+3STATE' starts with +digit but is not a voltage rail — the regex
+        # requires a trailing V.
+        self.assertFalse(is_power_net_name('+3STATE'))
 
 
 if __name__ == '__main__':

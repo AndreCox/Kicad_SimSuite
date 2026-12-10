@@ -709,6 +709,58 @@ workflow assumes a two-terminal transmission-line path — running it on a
 branched power net is ill-posed regardless of geometry. The XY copper fix
 above is exact for any net; these two are workflow-scope issues.
 
+## 20. Power-net misclassification — rails leaked into the signal lists → FIXED (2026-12-10)
+
+**Found while probing the SI panel (the last live panel not yet
+click-verified).** `BoardData.power_nets()` — which `TraceExtractor
+.extract_signal_nets()` uses to subtract power nets from the signal list —
+had two defects:
+
+1. **Dead keyword.** It compared a mixed-case keyword list against an
+   *upper-cased* name (`u = n.upper(); kw in u`), but one keyword was
+   `'Vin'` (mixed case). `'Vin' in 'VIN'` is always False, so the `Vin`
+   keyword could never match.
+2. **No rail pattern.** The list had no entry for `+NNV` voltage rails or
+   `VOUT`/`VBUS`, so `+12V`, `+3.3V`, `Vout`, `Net-(U4-VOUT)` matched
+   nothing.
+
+**Measured on the demo PDB:** `+12V`, `+3.3V`, `Vout`, `Vin` and
+`Net-(U4-VOUT)` were classified as *signals* and appeared in the SI panel's
+"Signal Nets" list; `find_coupled_pairs` (which defaults to signal nets)
+could report power-rail pairs as crosstalk candidates. The EM panel's net
+list had the same leak.
+
+**Fix (two parts).**
+1. `core/board.py` gained a module-level, unit-testable `is_power_net_name()`
+   — case-insensitive keyword match **plus** a leading-voltage-rail regex
+   `^\+\d+(?:\.\d+)?V` (IGNORECASE) — and `power_nets()` now delegates to
+   it. Keywords extended with `VOUT`, `VBUS`, `GROUND`, `1V2`, `VPH`, `VBAT`.
+   Conservative: `CAN_H`, `/MCU/CAN_TX`, `S1`, `Net-(U1-ISNS+)`,
+   `unconnected-*` stay signals; `+3STATE` is *not* matched (regex needs a
+   trailing V).
+2. The **EM panel** now lists `TraceExtractor.nets_with_copper()` (every net
+   with copper track) instead of signal-only nets. This is required, not
+   cosmetic: the EM panel's field-map / coreless-current-sensor / S-parameter
+   modes are all valid on power rails (the current-sensor mode literally
+   matches `PowerTreeDetector` rails by net name), so `+12V` must remain
+   selectable. The **SI panel** keeps `extract_signal_nets()` — crosstalk is
+   between *signals*, so excluding power there is correct.
+
+Also: the headless `PcbNewBridge` demo adapter gained `net_names()` /
+`power_nets()` (reusing `is_power_net_name`) so it is genuinely
+BoardData-compatible and the panel net-list paths can be exercised headlessly.
+
+**Verification.** 5 new unit tests (`TestPowerNetClassification`); suite
+323 → **328 passed**. PDB probe: 9 power rails now detected, **0 leaks**,
+55 true signals remain. Headless chain: `nets_with_copper()` includes
+`+12V`/`+3.3V`/`Vout`, `extract_signal_nets()` excludes them. Real EM
+click-through under Xvnc: `+12V` selectable, field map renders with the
+same centred geometry as §18 (`ax` unchanged, naxes=2).
+
+**Not affected:** the PI panel — it discovers rails with `PowerTreeDetector`
+(`NET_VOLTAGE_HINTS`, already case-insensitive and covering `+12V`/`+3.3V`/
+`VIN`/`GND`), not `power_nets()`.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note

@@ -90,6 +90,20 @@ class TraceExtractor:
         self._nets[net_name] = net
         return net
 
+    def nets_with_copper(self) -> list[str]:
+        """Every net that has at least one copper track segment (signal OR power).
+
+        The EM panel simulates any trace — field maps, the coreless current
+        sensor and S-parameters are all valid on power rails such as +12V — so
+        its net list must not be limited to signal nets.  Nets with no copper
+        (floating ``unconnected-*`` pins, etc.) are excluded.
+        """
+        out: list[str] = []
+        for name in self._board.net_names():
+            if self.get_net(name).segments:
+                out.append(name)
+        return out
+
     def find_coupled_pairs(self, net_names: list[str] | None = None, max_spacing_mm: float = 3.0) -> list[CoupledPair]:
         if net_names is None:
             net_names = self.extract_signal_nets()
