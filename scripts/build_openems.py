@@ -281,6 +281,54 @@ def install_python_bindings(prefix: Path, build_dir: Path) -> None:
         log.info("installed %s → %s", pkg_dir.name, dest)
 
 
+def slim_vendor(prefix: Path) -> None:
+    """Shrink the vendor bundle: drop unused docs/plugins, strip debug info.
+
+    - share/openEMS/matlab (~13 MB of MATLAB toolbox docs/GIFs) is
+      irrelevant to the Python plugin runtime.
+    - The HIP/CUDA GPU-engine plugin (lib/openEMS/plugins/openEMS_gpu_*.so,
+      ~7 MB) is auto-built whenever a HIP compiler is found; SimSuite only
+      runs the CPU engine and upstream offers no disable option.  It was
+      absent from the proven Dec-2026 bundle.
+    - Debug symbols and .symtab bloat the C++ libs and bindings; a full
+      `strip` (which subsumes --strip-debug — Release builds carry no debug
+      sections, only .symtab) keeps .dynsym, so dlopen and exported-name
+      resolution still work; only internal backtrace frames lose names.
+      The build tree keeps full symbols for debugging.
+    """
+    freed = 0
+    # MATLAB toolbox docs (13 MB of tutorials/GIFs) are irrelevant to the
+    # Python plugin runtime; keep the small python tutorials + resources.
+    matlab_doc = prefix / "share" / "openEMS" / "matlab"
+    if matlab_doc.is_dir():
+        size = sum(f.stat().st_size for f in matlab_doc.rglob("*") if f.is_file())
+        shutil.rmtree(matlab_doc)
+        freed += size
+        log.info("removed MATLAB docs (%.1f MB)", size / 1e6)
+
+    plugins = prefix / "lib" / "openEMS" / "plugins"
+    if plugins.is_dir():
+        for gpu in plugins.glob("openEMS_gpu_*.so"):
+            size = gpu.stat().st_size
+            gpu.unlink()
+            freed += size
+            log.info("removed GPU plugin %s (%.1f MB)", gpu.name, size / 1e6)
+
+    n = 0
+    for so in prefix.rglob("*.so*"):
+        if so.is_symlink() or not so.is_file():
+            continue
+        with open(so, "rb") as fh:
+            if fh.read(4) != b"\x7fELF":
+                continue
+        before = so.stat().st_size
+        proc = run(["strip", str(so)], cwd=prefix, check=False)
+        if proc.returncode == 0:
+            n += 1
+            freed += before - so.stat().st_size
+    log.info("stripped %d ELF files; total freed %.1f MB", n, freed / 1e6)
+
+
 # ---------------------------------------------------------------------------
 #  Verification
 # ---------------------------------------------------------------------------
@@ -424,6 +472,11 @@ def main() -> None:
     log.info("--- Building Python bindings (cpython-%d%d) ---",
              sys.version_info.major, sys.version_info.minor)
     install_python_bindings(VENDOR_DIR, args.build_dir)
+
+    # 4c. Slim the bundle (drop unused GPU plugin, strip debug symbols)
+    log.info("")
+    log.info("--- Slimming vendor bundle ---")
+    slim_vendor(VENDOR_DIR)
 
     # 5. Verification
     log.info("")
