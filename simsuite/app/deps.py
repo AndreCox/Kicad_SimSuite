@@ -32,10 +32,16 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 # pip distribution name -> module import name (only where they differ).
+# matplotlib probes the WXAgg backend submodule, not just the top-level
+# package: Fedora's python3-matplotlib rpm ships 89 backend files but ZERO
+# backend_wx* files, and KiCad's embedded interpreter resolves that rpm copy
+# (user site invisible) — a presence-only check passed while
+# `from matplotlib.backends.backend_wxagg import FigureCanvasWxAgg` died.
 _IMPORT_NAMES: dict[str, str] = {
     "kicad-python": "kipy",
     "scikit-rf": "scikit_rf",
     "protobuf": "google.protobuf",
+    "matplotlib": "matplotlib.backends.backend_wxagg",
 }
 
 #: Version-pinned dependencies (pip name -> PEP 444 specifier).
@@ -100,6 +106,26 @@ def deps_dir() -> Path:
 
 
 def _module_available(mod_name: str) -> bool:
+    """Is *mod_name* importable — without importing it.
+
+    Dotted names are probed on the filesystem: ``find_spec()`` imports the
+    parent package, which pins whichever copy sys.path resolves first into
+    ``sys.modules``.  If that copy is the wrong one (Fedora's matplotlib rpm
+    lacks the wx backend), the pinned import survives the deps-cache install
+    and every later ``from matplotlib.backends.backend_wxagg import ...``
+    keeps failing on the stale copy.
+    """
+    if "." in mod_name:
+        parts = mod_name.split(".")
+        for entry in sys.path:
+            if not entry:
+                continue
+            base = Path(entry, *parts[:-1])
+            if (base / f"{parts[-1]}.py").is_file():
+                return True
+            if (base / parts[-1] / "__init__.py").is_file():
+                return True
+        return False
     try:
         return importlib.util.find_spec(mod_name) is not None
     except (ImportError, ValueError):

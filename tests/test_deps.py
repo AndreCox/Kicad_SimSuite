@@ -32,7 +32,14 @@ class TestImportNames:
 
     def test_plain_name_unchanged(self):
         assert deps.import_name("numpy") == "numpy"
-        assert deps.import_name("matplotlib") == "matplotlib"
+
+    def test_matplotlib_probes_wx_backend(self):
+        # Fedora's python3-matplotlib rpm ships without backend_wx* files;
+        # the presence check must probe the WXAgg submodule, not the top
+        # package, or a feature-less system copy passes the check.
+        assert (
+            deps.import_name("matplotlib") == "matplotlib.backends.backend_wxagg"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -119,19 +126,23 @@ class TestCheckDeps:
         assert "h5py" in missing_optional
 
     def test_broken_parent_package_counts_as_missing(self, monkeypatch):
-        # find_spec("google.protobuf") raises ValueError when the `google`
-        # parent package is absent — _module_available must swallow it and
-        # report the module as missing, not crash.
-        class FakeSpec:
-            pass
+        # Dotted names are filesystem-probed without importing: a package
+        # tree absent from every sys.path entry counts as missing.
+        saved_path = list(sys.path)
+        try:
+            sys.path[:] = []
+            assert deps._module_available("google.protobuf") is False
+            assert deps._module_available("matplotlib.backends.backend_wxagg") is False
+        finally:
+            sys.path[:] = saved_path
 
+        # Top-level names still go through find_spec; a find_spec that raises
+        # (broken environment) must be swallowed, not crash the probe.
         def fake(mod_name):
-            if mod_name == "google.protobuf":
-                raise ValueError("missing parent package")
-            return FakeSpec()
+            raise ValueError("missing parent package")
+
         monkeypatch.setattr(deps.importlib.util, "find_spec", fake)
-        assert deps._module_available("google.protobuf") is False
-        assert deps._module_available("numpy") is True
+        assert deps._module_available("kipy") is False
 
 
 # ---------------------------------------------------------------------------

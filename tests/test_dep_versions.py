@@ -100,3 +100,37 @@ def test_pip_spec_pins_version_sensitive():
     assert deps._pip_spec("pynng") == "pynng>=0.9,<0.10.0"
     assert deps._pip_spec("jsonschema") == "jsonschema>=4.23,<5"
     assert deps._pip_spec("numpy") == "numpy"
+
+
+def test_matplotlib_probe_requires_wx_backend(monkeypatch, tmp_path):
+    """Regression: Fedora's matplotlib rpm lacks backend_wxagg files.
+
+    The probe must check the WXAgg submodule (not the top-level package)
+    and must NOT import matplotlib: find_spec() on a dotted name imports
+    the parent and pins whichever copy sys.path resolves first, so a
+    feature-less system copy would survive the deps-cache install.
+    """
+    rpm_like = tmp_path / "rpm-site"
+    (rpm_like / "matplotlib" / "backends").mkdir(parents=True)
+    (rpm_like / "matplotlib" / "__init__.py").write_text("")
+    (rpm_like / "matplotlib" / "backends" / "backend_agg.py").write_text("")
+    # No backend_wxagg.py — exactly the Fedora rpm layout.
+
+    pip_like = tmp_path / "pip-site"
+    (pip_like / "matplotlib" / "backends").mkdir(parents=True)
+    (pip_like / "matplotlib" / "__init__.py").write_text("")
+    (pip_like / "matplotlib" / "backends" / "backend_wxagg.py").write_text("")
+
+    saved_path = list(sys.path)
+    mpl_before = sys.modules.get("matplotlib")  # other tests may have it loaded
+    try:
+        sys.path[:] = [str(rpm_like)]
+        assert deps._module_available("matplotlib.backends.backend_wxagg") is False
+        # The probe must never import/rebind matplotlib.
+        assert sys.modules.get("matplotlib") is mpl_before
+
+        sys.path[:] = [str(pip_like), str(rpm_like)]
+        assert deps._module_available("matplotlib.backends.backend_wxagg") is True
+        assert sys.modules.get("matplotlib") is mpl_before
+    finally:
+        sys.path[:] = saved_path
