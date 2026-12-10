@@ -9,7 +9,6 @@ Provides a streamlined workflow for:
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import threading
 from pathlib import Path
@@ -204,7 +203,11 @@ class EMSimulationPanel(wx.Panel):
                 # waiting for a Run click — the user asked for self-install.
                 self._auto_install_h5py()
             else:
-                self._log("  Install: export OPENEMS_PREFIX=<path>\n")
+                self._log("  Diagnostics:\n"
+                          + app_config.openems_diagnostics() + "\n")
+                self._log("  Plugins load at KiCad startup — if this "
+                          "panel was opened before a SimSuite update,\n"
+                          "  restart KiCad and reopen the panel.\n")
 
     def _update_openems_indicator(self):
         if app_config.openems_available:
@@ -407,10 +410,6 @@ class EMSimulationPanel(wx.Panel):
 
         ax = self._field_canvas._axes
         ax.clear()
-        if self._field_cbar is not None:
-            with contextlib.suppress(Exception):
-                self._field_cbar.remove()
-            self._field_cbar = None
 
         from matplotlib.colors import LogNorm
         vmax = float(np.percentile(B, 99.5))
@@ -423,8 +422,16 @@ class EMSimulationPanel(wx.Panel):
         )
         ax.plot(xs, ys, "r-", lw=1.2,
                 label=f"{net_name} ({current_a:.2f} A)")
-        self._field_cbar = self._field_canvas._fig.colorbar(
-            im, ax=ax, label="|B| (mT)")
+        # Create the colorbar ONCE and re-bind the mappable afterwards:
+        # fig.colorbar(im, ax=ax) steals space from ax (make_axes) and
+        # cbar.remove() never restores it, so recreating per run shrank
+        # the plot on every click.
+        fig = self._field_canvas._fig
+        if self._field_cbar is None or self._field_cbar.ax not in fig.axes:
+            self._field_cbar = fig.colorbar(im, ax=ax, label="|B| (mT)")
+        else:
+            self._field_cbar.update_normal(im)
+            self._field_cbar.set_label("|B| (mT)")
         ax.set_title(f"B-field @ z = {z_eval_mm:.1f} mm — {net_name}")
         ax.legend(loc="best", fontsize=8)
         self._field_canvas.draw()

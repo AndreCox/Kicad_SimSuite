@@ -18,5 +18,12 @@ class MplCanvas(FigureCanvasWxAgg):
         super().draw(drawDC)
 
     def _on_size(self, event):
+        # The wxagg backend does not bind EVT_SIZE itself, so the figure
+        # would keep its constructor size and never fill the page —
+        # track the widget size instead.
+        w, h = self.GetClientSize()
+        if w > 0 and h > 0:
+            dpi = self._fig.dpi
+            self._fig.set_size_inches(w / dpi, h / dpi)
         self._fig.tight_layout()
         event.Skip()

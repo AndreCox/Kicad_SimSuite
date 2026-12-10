@@ -73,7 +73,9 @@ def _detect_openems_python() -> str | None:
         try:
             importlib.import_module("openEMS")
             return sys.executable
-        except ImportError:
+        except (ImportError, OSError):
+            # OSError: bindings .so present but a shared library failed
+            # to load (missing libopenEMS.so, bad RUNPATH, …)
             pass
 
     # 2. Environment variable
@@ -87,7 +89,7 @@ def _detect_openems_python() -> str | None:
         try:
             import openEMS  # noqa: F401
             return python3
-        except ImportError:
+        except (ImportError, OSError):
             pass
 
     # 4. Common prefixes
@@ -242,7 +244,7 @@ def configure_openems_env(prefix: str | Path) -> bool:
         import CSXCAD  # noqa: F401
         import openEMS  # noqa: F401
         return True
-    except ImportError:
+    except (ImportError, OSError):
         return False
 
 
@@ -303,14 +305,46 @@ class SimSuiteConfig:
         Distinguishes the h5py case — openEMS.pyx imports h5py at module
         init, and h5py is an OPTIONAL_DEPS entry that is never
         auto-installed — from generic absence, so the indicator can show
-        an actionable hint instead of a bare ✗.
+        an actionable hint instead of a bare ✗.  The full exception text
+        is captured in ``_openems_import_error`` for
+        :meth:`openems_diagnostics`; an OSError (bindings .so found but a
+        shared library missing) is reported separately from an ImportError.
         """
         try:
             import openEMS  # noqa: F401
         except ImportError as exc:
             if "h5py" in str(exc):
                 return "h5py missing"
+            self._openems_import_error = f"{type(exc).__name__}: {exc}"
+            return "openEMS import error"
+        except Exception as exc:  # OSError (.so load) and anything else
+            self._openems_import_error = f"{type(exc).__name__}: {exc}"
+            return "openEMS load error"
+        self._openems_import_error = None
         return "analytical only"
+
+    def openems_diagnostics(self) -> str:
+        """Multi-line detail for the EM panel log when openEMS is down.
+
+        Call after :meth:`openems_unavailable_reason` so the captured
+        import/load exception is included.  Surfaces exactly what the
+        user's interpreter sees — the difference between "works in my
+        harness" and "fails inside KiCad" is almost always one of these
+        lines (prefix, ABI, h5py visibility).
+        """
+        err = getattr(self, "_openems_import_error", None)
+        lines = [
+            f"  prefix: {self.openems_prefix}",
+            f"  python: {self.openems_python} (running {sys.version.split()[0]})",
+            f"  vendor bundle: {'yes' if self.openems_is_vendor else 'no'}",
+            f"  import error: {err or '(none captured)'}",
+        ]
+        try:
+            import h5py
+            lines.append(f"  h5py: {h5py.__version__} @ {h5py.__file__}")
+        except Exception as exc:
+            lines.append(f"  h5py: UNAVAILABLE ({type(exc).__name__}: {exc})")
+        return "\n".join(lines)
 
     def subprocess_env(self, py_version: tuple[int, int] | None = None,
                        ) -> dict[str, str] | None:
