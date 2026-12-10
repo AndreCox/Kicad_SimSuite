@@ -451,6 +451,12 @@ class PIPanel(wx.Panel):
         mode = self._mode_radio.GetStringSelection().lower()
         if self._canvas:
             self._canvas.set_mode(mode)
+        elif mode in ("source", "load"):
+            # No canvas yet = no rail loaded; placement clicks would be
+            # dead.  Tell the user the prerequisite instead.
+            self._log.AppendText(
+                "To place sources/loads: click 'Discover Rails', select a "
+                "rail, then click the board.\n")
 
     def _on_thermal_toggle(self, event):
         """Update heatmap mode options when thermal coupling is toggled."""

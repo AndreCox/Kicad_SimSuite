@@ -9,8 +9,10 @@ Provides a streamlined workflow for:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
+from pathlib import Path
 
 import numpy as np
 import wx
@@ -18,11 +20,13 @@ import wx
 from simsuite.app.config import config as app_config
 from simsuite.app.field_calculator import (
     SensorRegion,
+    b_field_grid_mt,
     compute_b_field_from_current,
 )
 from simsuite.core.board import BoardData
 from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject
 from simsuite.si.stackup import build_stackup
+from simsuite.si.touchstone import parse_touchstone
 from simsuite.si.trace_extractor import TraceExtractor
 
 logger = logging.getLogger(__name__)
@@ -132,6 +136,22 @@ class EMSimulationPanel(wx.Panel):
         )
         self._results_nb.AddPage(self._sensor_text, "Sensor Data")
 
+        # Viewer pages — lazy: MplCanvas pulls the wx matplotlib backend,
+        # which board_canvas guards against; degrade to text-only if the
+        # backend is unavailable instead of failing the whole panel.
+        self._sparam_canvas = None
+        self._field_canvas = None
+        self._field_cbar = None
+        try:
+            from simsuite.ui.widgets.plot_canvas import MplCanvas
+            self._sparam_canvas = MplCanvas(self._results_nb, figsize=(6, 4))
+            self._results_nb.AddPage(self._sparam_canvas, "S-Parameters")
+            self._field_canvas = MplCanvas(self._results_nb, figsize=(6, 4))
+            self._results_nb.AddPage(self._field_canvas, "Field Map")
+        except ImportError:
+            logger.warning(
+                "plot canvas unavailable — S-Parameter/Field viewers disabled")
+
         right_sizer.Add(self._results_nb, 1, wx.ALL | wx.EXPAND, 4)
         right.SetSizer(right_sizer)
 
@@ -140,12 +160,15 @@ class EMSimulationPanel(wx.Panel):
 
         self.SetSizer(vbox)
         self._log("EM Simulation Panel — ready.\n")
+        self._h5py_auto_tried = False
         if not app_config.openems_available:
             self._log("openEMS not detected. Analytical models available.\n")
-            if "h5py" in app_config.openems_unavailable_reason():
-                self._log(
-                    "  Cause: h5py missing — Run in an openEMS mode offers "
-                    "to install it\n")
+            reason = app_config.openems_unavailable_reason() or ""
+            if "h5py" in reason:
+                # The bundled openEMS ships without h5py (bindings import
+                # it at module init).  Install it automatically instead of
+                # waiting for a Run click — the user asked for self-install.
+                self._auto_install_h5py()
             else:
                 self._log("  Install: export OPENEMS_PREFIX=<path>\n")
 
@@ -268,6 +291,114 @@ class EMSimulationPanel(wx.Panel):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _auto_install_h5py(self) -> None:
+        """Install h5py into the deps cache without waiting for a Run click.
+
+        The vendor bundle ships openEMS but not h5py (~17 MB extracted —
+        too heavy to bundle); the bindings import it at module init, so
+        the FDTD modes stay dark until it exists.  Kick the install off
+        here, once per panel, with progress in the status log.
+        """
+        if self._h5py_auto_tried:
+            return
+        self._h5py_auto_tried = True
+        self._openems_indicator.SetLabel("openEMS … installing h5py (auto)…")
+        self._openems_indicator.SetForegroundColour(wx.Colour(160, 100, 0))
+        self._log(
+            "Bundled openEMS needs h5py — installing it into the user "
+            "dependency cache automatically (~30 s, once).\n")
+
+        def _worker():
+            try:
+                from simsuite.app import deps
+                ok, msg = deps.install_missing(["h5py"])
+            except Exception as e:  # pip itself failed — surface it
+                ok, msg = False, str(e)
+
+            def _after():
+                if ok:
+                    app_config.refresh_openems()  # flip availability, no restart
+                self._update_openems_indicator()
+                if ok:
+                    self._log("h5py installed — bundled openEMS FDTD is "
+                              "now available.\n")
+                else:
+                    self._log(f"h5py auto-install failed: {msg}\n"
+                              "  Run an FDTD mode to retry with a prompt.\n")
+            wx.CallAfter(_after)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    # ── Result viewers ──
+
+    def _plot_sparams(self, path: str) -> None:
+        """Plot |S_ij| (dB) from a Touchstone file onto the S-Parameters page."""
+        if self._sparam_canvas is None:
+            self._log("  (viewer unavailable — text results only)\n")
+            return
+        try:
+            ts = parse_touchstone(path)
+        except (OSError, ValueError) as e:
+            self._log(f"  Touchstone plot failed: {e}\n")
+            return
+        ax = self._sparam_canvas._axes
+        ax.clear()
+        ghz = ts.freq_hz / 1e9
+        for i, j in ts.pair_labels():
+            ax.plot(ghz, ts.db(i, j), label=f"S{i + 1}{j + 1}")
+        ax.set_xlabel("Frequency (GHz)")
+        ax.set_ylabel("|S| (dB)")
+        ax.set_title(f"S-parameters — {Path(path).name}")
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="best", fontsize=8)
+        self._sparam_canvas.draw()
+        self._results_nb.SetSelection(2)
+        self._log(
+            f"  Plotted {len(ts.pair_labels())} S-params "
+            f"({ts.n_ports}-port, {len(ts.freq_hz)} points).\n")
+
+    def _plot_field_map(
+        self, net_name: str, trace_points: list, current_a: float,
+        z_eval_mm: float,
+    ) -> None:
+        """Heatmap of |B| (mT) on the XY plane at the sensor height."""
+        if self._field_canvas is None or len(trace_points) < 2:
+            return
+        xs = [p[0] for p in trace_points]
+        ys = [p[1] for p in trace_points]
+        margin = 8.0
+        xg = np.linspace(min(xs) - margin, max(xs) + margin, 160)
+        yg = np.linspace(min(ys) - margin, max(ys) + margin, 160)
+        B = b_field_grid_mt(trace_points, 0.0, current_a, xg, yg, z_eval_mm)
+
+        ax = self._field_canvas._axes
+        ax.clear()
+        if self._field_cbar is not None:
+            with contextlib.suppress(Exception):
+                self._field_cbar.remove()
+            self._field_cbar = None
+
+        from matplotlib.colors import LogNorm
+        vmax = float(np.percentile(B, 99.5))
+        if not np.isfinite(vmax) or vmax <= 0:
+            vmax = 1.0
+        im = ax.imshow(
+            B, origin="lower", aspect="equal",
+            extent=[xg[0], xg[-1], yg[0], yg[-1]],
+            norm=LogNorm(vmin=vmax * 1e-4, vmax=vmax), cmap="viridis",
+        )
+        ax.plot(xs, ys, "r-", lw=1.2,
+                label=f"{net_name} ({current_a:.2f} A)")
+        self._field_cbar = self._field_canvas._fig.colorbar(
+            im, ax=ax, label="|B| (mT)")
+        ax.set_title(f"B-field @ z = {z_eval_mm:.1f} mm — {net_name}")
+        ax.legend(loc="best", fontsize=8)
+        self._field_canvas.draw()
+        self._results_nb.SetSelection(3)
+        self._log(
+            f"  Field map: |B| max ≈ {float(np.max(B)):.3f} mT "
+            f"at z = {z_eval_mm:.1f} mm.\n")
+
     # ── S-Parameters (existing microstrip workflow, streamlined) ──
 
     def _run_s_params(self):
@@ -354,6 +485,7 @@ class EMSimulationPanel(wx.Panel):
             wx.CallAfter(self._log, "  Simulation completed.\n")
             if result.touchstone_path:
                 wx.CallAfter(self._log, f"  Touchstone: {result.touchstone_path}\n")
+                wx.CallAfter(self._plot_sparams, result.touchstone_path)
         else:
             wx.CallAfter(self._log, "  Simulation failed.\n")
             if result.stderr:
@@ -377,6 +509,7 @@ class EMSimulationPanel(wx.Panel):
 
     def _run_analytical_fields(self):
         """Compute analytical B-fields around selected traces."""
+        first_field = None
         for net_name in self._selected_nets:
             net = self._extractor.get_net(net_name)
             if not net.segments:
@@ -395,13 +528,15 @@ class EMSimulationPanel(wx.Panel):
             )
             trace_z = 0.0  # top layer
             current_a = 1.0
+            pts = ([seg.start_mm for seg in net.segments]
+                   + [net.segments[-1].end_mm])
 
             result = compute_b_field_from_current(
                 mesh_x=np.linspace(-10, 10, 200),
                 mesh_y=np.linspace(-10, 10, 200),
                 mesh_z=np.linspace(0, 2, 50),
                 current_a=current_a,
-                trace_points=[seg.start_mm for seg in net.segments] + [net.segments[-1].end_mm],
+                trace_points=pts,
                 trace_z_mm=trace_z,
                 trace_width_mm=w,
                 sensor_region=sensor,
@@ -411,6 +546,11 @@ class EMSimulationPanel(wx.Panel):
                 f"  B-field at 5mm: {result.b_center_mt:.3f} mT (at 1A)\n")
             wx.CallAfter(self._log,
                 f"  Mutual inductance: {result.mutual_inductance_nh:.1f} nH\n")
+            if first_field is None:
+                first_field = (net_name, pts, current_a, 0.5)
+
+        if first_field is not None:
+            wx.CallAfter(self._plot_field_map, *first_field)
 
     # ── Coreless Current Sensor ──
 
@@ -425,6 +565,7 @@ class EMSimulationPanel(wx.Panel):
         detector = PowerTreeDetector(self._board)
         rails = detector.scan()
 
+        first_field = None
         for net_name in self._selected_nets:
             rail = next((r for r in rails if r.net_name == net_name), None)
             net = self._extractor.get_net(net_name)
@@ -450,18 +591,22 @@ class EMSimulationPanel(wx.Panel):
                 axis="z",
             )
             trace_z = 0.0
+            pts = ([seg.start_mm for seg in net.segments]
+                   + [net.segments[-1].end_mm])
 
             result = compute_b_field_from_current(
                 mesh_x=np.linspace(-10, 10, 200),
                 mesh_y=np.linspace(-10, 10, 200),
                 mesh_z=np.linspace(0, 10, 100),
                 current_a=current_a,
-                trace_points=[seg.start_mm for seg in net.segments] + [net.segments[-1].end_mm],
+                trace_points=pts,
                 trace_z_mm=trace_z,
                 trace_width_mm=net.avg_width_mm or 0.3,
                 sensor_region=sensor,
             )
             result.trace_net_name = net_name
+            if first_field is None:
+                first_field = (net_name, pts, current_a, offset)
 
             wx.CallAfter(self._log,
                 f"  B-field at sensor: {result.b_center_mt:.3f} mT\n")
@@ -479,4 +624,6 @@ class EMSimulationPanel(wx.Panel):
             wx.CallAfter(self._log,
                 f"  Hall output (est.): {v_hall*1e6:.2f} µV\n")
 
+        if first_field is not None:
+            wx.CallAfter(self._plot_field_map, *first_field)
         wx.CallAfter(self._log, "\nDone.\n")

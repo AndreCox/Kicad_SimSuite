@@ -286,6 +286,56 @@ def compute_b_field_from_current(
     )
 
 
+def b_field_grid_mt(
+    trace_points: list[tuple[float, float]],
+    trace_z_mm: float,
+    current_a: float,
+    x_grid: np.ndarray,
+    y_grid: np.ndarray,
+    z_eval_mm: float,
+) -> np.ndarray:
+    """B-field magnitude (mT) on an XY evaluation grid — visualization helper.
+
+    Same infinite-wire approximation as :func:`compute_b_field_from_current`
+    (single-ended summation, in-plane + out-of-plane components), vectorized
+    over the grid.  Returns shape ``(len(y_grid), len(x_grid))``.
+    """
+    if len(trace_points) < 2:
+        return np.zeros((len(y_grid), len(x_grid)))
+
+    mu0 = 4 * np.pi * 1e-7  # H/m
+    X, Y = np.meshgrid(x_grid, y_grid)  # (ny, nx), mm
+
+    by = np.zeros_like(X, dtype=float)
+    bz = np.zeros_like(X, dtype=float)
+
+    rz = (z_eval_mm - trace_z_mm) * 1e-3  # m
+    for i in range(len(trace_points) - 1):
+        x1, y1 = trace_points[i]
+        x2, y2 = trace_points[i + 1]
+        dx = x2 - x1
+        dy = y2 - y1
+        seg_len = np.hypot(dx, dy)
+        if seg_len < 1e-12:
+            continue
+
+        mx = (x1 + x2) / 2
+        my = (y1 + y2) / 2
+        rx = (X - mx) * 1e-3  # m
+        ry = (Y - my) * 1e-3
+        r_perp = np.maximum(np.hypot(rx, ry), 1e-6)  # floor at 1 um
+
+        b_mag = mu0 * current_a / (2 * np.pi * r_perp)
+        ux = dx / seg_len
+        uy = dy / seg_len
+        # tangential direction (right-hand rule around the wire)
+        bz += b_mag * ((ux * ry - uy * rx) / r_perp)
+        r3 = np.hypot(r_perp, rz)
+        by += np.where(np.abs(rz) > 1e-9, -b_mag * (rz / r3), 0.0)
+
+    return np.sqrt(by ** 2 + bz ** 2) * 1e3  # T -> mT
+
+
 def compute_b_field_fdtd(
     mesh_x: np.ndarray,
     mesh_y: np.ndarray,

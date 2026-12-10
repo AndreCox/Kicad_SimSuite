@@ -53,6 +53,7 @@ class BoardCanvas(wx.Panel):
         self._marker_artists: list = []
         self._track_patches: list = []
         self._hover_annotation = None
+        self._hint_annotation = None
         self._grid_artists: list = []
         self._copper_hidden: bool = False
 
@@ -623,8 +624,32 @@ class BoardCanvas(wx.Panel):
             self._canvas.SetCursor(wx.NullCursor)
             self._canvas.draw_idle()
 
+    def _show_hint(self, msg: str, timeout_ms: int = 3500):
+        """Transient on-canvas hint (replaces the old silent no-ops)."""
+        self._clear_hint()
+        self._hint_annotation = self._ax.text(
+            0.02, 0.97, msg, transform=self._ax.transAxes,
+            va="top", ha="left", fontsize=9, color="#b03030",
+            bbox=dict(boxstyle="round,pad=0.35", fc="white",
+                      ec="#b03030", alpha=0.92),
+        )
+        self._canvas.draw_idle()
+        wx.CallLater(timeout_ms, self._clear_hint)
+
+    def _clear_hint(self):
+        if self._hint_annotation is not None:
+            with contextlib.suppress(Exception):
+                self._hint_annotation.remove()
+            self._hint_annotation = None
+            self._canvas.draw_idle()
+
     def _place_bc(self, event):
         if not self._net_name or self._layer_id is None:
+            # Placement without a loaded rail used to be a silent no-op —
+            # surface what to do instead.
+            self._show_hint(
+                "Click 'Discover Rails', then select a rail in the list "
+                "before placing sources/loads.")
             return
         x, y = event.xdata, event.ydata
 
