@@ -143,7 +143,9 @@ class EMSimulationPanel(wx.Panel):
         if not app_config.openems_available:
             self._log("openEMS not detected. Analytical models available.\n")
             if "h5py" in app_config.openems_unavailable_reason():
-                self._log("  Cause: h5py missing — pip install h5py\n")
+                self._log(
+                    "  Cause: h5py missing — Run in an openEMS mode offers "
+                    "to install it\n")
             else:
                 self._log("  Install: export OPENEMS_PREFIX=<path>\n")
 
@@ -194,6 +196,14 @@ class EMSimulationPanel(wx.Panel):
             return
 
         mode_idx = self._mode_choice.GetSelection()
+        # h5py is imported by the openEMS bindings at module init — a hard
+        # prerequisite for the FDTD modes (S-Params, Current Sensor).  Offer
+        # a point-of-use install instead of failing mid-solve.  Mode 1 (3D
+        # fields) has an analytical fallback and is not gated.
+        reason = app_config.openems_unavailable_reason() or ""
+        if mode_idx != 1 and "h5py" in reason:
+            self._offer_h5py_install()
+            return
         self._btn_solve.Disable()
         self._btn_solve.SetLabel("Running...")
 
@@ -214,6 +224,49 @@ class EMSimulationPanel(wx.Panel):
 
         t = threading.Thread(target=_worker, daemon=True)
         t.start()
+
+    def _offer_h5py_install(self) -> None:
+        """Point-of-use install of the FDTD hard dependency (h5py).
+
+        h5py stays out of OPTIONAL_DEPS auto-install (the package header
+        says 'never auto-installed'), so instead of a silent mid-solve
+        failure the EM panel offers it here — one pip call on a worker
+        thread, mirroring the first-run install pattern in plugin.py.
+        """
+        ans = wx.MessageBox(
+            "openEMS FDTD needs the h5py package (HDF5 reader used by the\n"
+            "bindings at import time). Install it now into the user\n"
+            "dependency cache?\n\n"
+            "Takes ~30 s; KiCad stays responsive.",
+            "KiCad SimSuite — h5py required",
+            wx.YES_NO | wx.ICON_QUESTION,
+        )
+        if ans != wx.YES:
+            self._log("h5py not installed — FDTD modes unavailable.\n")
+            return
+
+        self._btn_solve.Disable()
+        self._btn_solve.SetLabel("Installing h5py...")
+
+        def _worker():
+            try:
+                from simsuite.app import deps
+                ok, msg = deps.install_missing(["h5py"])
+            except Exception as e:  # surface any pip failure to the user
+                ok, msg = False, str(e)
+
+            def _after():
+                self._btn_solve.Enable()
+                self._btn_solve.SetLabel("Run Simulation")
+                if ok:
+                    app_config.refresh_openems()  # flip availability, no restart
+                    self._update_openems_indicator()
+                    self._log("h5py installed — press Run again.\n")
+                else:
+                    self._log(f"h5py install failed: {msg}\n")
+            wx.CallAfter(_after)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     # ── S-Parameters (existing microstrip workflow, streamlined) ──
 

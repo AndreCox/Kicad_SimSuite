@@ -250,6 +250,23 @@ class SimSuiteConfig:
     """Application configuration — paths, solver settings, openEMS status."""
 
     def __init__(self):
+        self.refresh_openems()
+
+        # Default simulation settings
+        self.default_fdtd_resolution_mm: float = 0.5
+        self.default_max_freq_ghz: float = 10.0
+        self.default_sim_timeout_s: int = 900
+        self.default_mesh_cells_min: int = 10
+        self.default_mesh_cells_max: int = 60
+
+    def refresh_openems(self) -> None:
+        """(Re-)detect openEMS availability and the bundled-prefix flag.
+
+        Safe to call more than once: after a runtime dependency install
+        (the EM panel offers h5py point-of-use) the fresh imports pick up
+        the user deps dir that ``install_missing()`` added to sys.path,
+        flipping ``openems_available`` without a KiCad restart.
+        """
         # Detect prefix first (vendor-takes-precedence)
         self.openems_prefix: str | None = _detect_openems_prefix()
         self.openems_python: str | None = _detect_openems_python()
@@ -271,13 +288,6 @@ class SimSuiteConfig:
             self.openems_prefix is not None
             and Path(self.openems_prefix) == _VENDOR_PREFIX
         )
-
-        # Default simulation settings
-        self.default_fdtd_resolution_mm: float = 0.5
-        self.default_max_freq_ghz: float = 10.0
-        self.default_sim_timeout_s: int = 900
-        self.default_mesh_cells_min: int = 10
-        self.default_mesh_cells_max: int = 60
 
         logger.info(
             "SimSuiteConfig: openEMS %s (vendor=%s, prefix=%s, python=%s)",

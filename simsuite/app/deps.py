@@ -71,10 +71,12 @@ REQUIRED_DEPS: list[str] = [
 ]
 
 #: Optional — features degrade gracefully without these (lazy imports).
-#: Never auto-installed; users can add them manually if desired.
+#: Never auto-installed at startup; users can add them manually if desired.
+#: h5py IS offered point-of-use: the EM panel's Run button triggers a
+#: one-click install when an FDTD mode needs it (see em_sim_panel).
 OPTIONAL_DEPS: list[str] = [
     "scikit-rf",     # imports as scikit_rf (S-parameter analysis)
-    "h5py",
+    "h5py",          # openEMS bindings import it at module init — FDTD hard prereq
     "vtk",
 ]
 
