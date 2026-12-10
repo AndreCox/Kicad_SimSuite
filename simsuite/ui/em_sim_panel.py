@@ -525,6 +525,9 @@ class EMSimulationPanel(wx.Panel):
 
         if result.success:
             wx.CallAfter(self._log, "  Simulation completed.\n")
+            if result.truncation_warning:
+                wx.CallAfter(self._log,
+                    f"  WARNING: {result.truncation_warning}\n")
             if result.touchstone_path:
                 wx.CallAfter(self._log, f"  Touchstone: {result.touchstone_path}\n")
                 wx.CallAfter(self._plot_sparams, result.touchstone_path)

@@ -59,6 +59,7 @@ class SimulationResult:
     stdout: str = ''
     stderr: str = ''
     n_ports: int = 0
+    truncation_warning: str | None = None
 
 
 @dataclass
@@ -71,6 +72,44 @@ class SMatrixResult:
     s_matrix: np.ndarray | None = None  # (nfreq, n, n) complex; [:, i, j] = S_ij
     touchstone_path: str | None = None
     stderr: str = ''
+    truncation_warning: str | None = None
+
+
+def _parse_openems_iterations(stats_path: str) -> int | None:
+    """Iterations executed, from openEMS ``openEMS_stats.txt`` (or None).
+
+    The file is written by the solver when ``FDTD.Run(dump_statistics=
+    True)``; the line of interest looks like ``600\\t% number of
+    iterations``.
+    """
+    try:
+        with open(stats_path) as fh:
+            for line in fh:
+                parts = line.strip().split('\t')
+                if len(parts) >= 2 and parts[-1].strip() == '% number of iterations':
+                    return int(float(parts[0]))
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _truncation_warning(sim_path: str, max_timesteps: int) -> str | None:
+    """Warning text when the FDTD run hit its max-timesteps cap, else None.
+
+    A truncated run keeps an undecayed residual field: the port-probe DFT
+    window never converges and the S-parameters can come out
+    non-physical (observed on the demo microstrip at 0.1 mm cells:
+    |S21| > 1 with an 81k cap, clean run at 0.2/0.15 mm).  Finer meshes
+    need proportionally more steps for the same decay tail — the tail
+    does NOT shrink with the cell size.
+    """
+    iters = _parse_openems_iterations(os.path.join(sim_path, 'openEMS_stats.txt'))
+    if iters is not None and iters >= max_timesteps:
+        return (f'FDTD reached max_timesteps={max_timesteps} before the fields '
+                f'decayed to end_criteria — S-parameters may be unreliable. '
+                f'Increase max_timesteps (the decay tail grows for finer '
+                f'meshes, it does not shrink).')
+    return None
 
 
 def _probe_python_version(python_bin: str) -> tuple[int, int] | None:
@@ -496,7 +535,11 @@ class OpenEMSProject:
         _w(f'FDTD.SetBoundaryCond({pml})')
         _w('')
         _w('# ----- Run -----')
-        _w('FDTD.Run(sim_path, cleanup=True)')
+        # dump_statistics writes openEMS_stats.txt (iterations executed,
+        # timestep, total numerical time) — run() uses it to detect a
+        # max-timesteps truncation and warn instead of silently returning
+        # a non-converged touchstone.
+        _w('FDTD.Run(sim_path, cleanup=True, dump_statistics=True)')
         _w('')
 
         max_freq_ghz = cfg.max_freq_ghz
@@ -646,6 +689,8 @@ class OpenEMSProject:
                 stdout=stdout,
                 stderr=stderr,
                 n_ports=len(self._ports),
+                truncation_warning=_truncation_warning(
+                    str(sp), self._config.max_timesteps),
             )
         return SimulationResult(
             success=False,
@@ -679,6 +724,7 @@ class OpenEMSProject:
         columns: list[np.ndarray] = []
         freq: np.ndarray | None = None
         errors: list[str] = []
+        truncations: list[str] = []
         try:
             for j in range(1, n + 1):
                 port_sim = os.path.join(sim_path, f'_port{j}')
@@ -689,6 +735,9 @@ class OpenEMSProject:
                     errors.append(f'port {j} run failed (rc={returncode}): '
                                   f'{(stderr or "").strip()[-400:]}')
                     break
+                warn = _truncation_warning(port_sim, self._config.max_timesteps)
+                if warn:
+                    truncations.append(f'port {j}: {warn}')
                 with np.load(npz) as data:
                     col = np.asarray(data['s_col'])
                     if freq is None:
@@ -723,6 +772,8 @@ class OpenEMSProject:
             result.freq_hz = freq
             result.s_matrix = s_matrix
             result.touchstone_path = ts_path
+            if truncations:
+                result.truncation_warning = '; '.join(truncations)
             return result
         except FileNotFoundError:
             result.stderr = f'Python interpreter not found: {python_bin}'

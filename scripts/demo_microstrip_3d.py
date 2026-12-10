@@ -60,7 +60,10 @@ def main(argv=None) -> int:
         fdtd_resolution=0.2,
         max_freq_ghz=1.0,          # excitation center = 0.5 GHz
         end_criteria=1e-3,
-        max_timesteps=40000,
+        max_timesteps=40000,  # ~15k steps suffice at 0.2 mm cells; the
+                              # decay tail does NOT shrink with finer
+                              # meshes — refining below ~0.15 mm needs a
+                              # larger cap (the bridge warns on truncation)
         boundary_pml_cells=8,
         dump_fields=True,
         dump_file_type='hdf5',
