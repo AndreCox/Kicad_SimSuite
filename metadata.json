@@ -23,7 +23,7 @@
     },
     "versions": [
         {
-            "version": "0.4.7",
+            "version": "0.4.8",
             "status": "stable",
             "kicad_version": "9.0",
             "kicad_version_max": "10.99",
