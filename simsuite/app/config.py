@@ -287,6 +287,21 @@ class SimSuiteConfig:
             self.openems_python,
         )
 
+    def openems_unavailable_reason(self) -> str:
+        """Short reason string for the EM panel when openEMS is unavailable.
+
+        Distinguishes the h5py case — openEMS.pyx imports h5py at module
+        init, and h5py is an OPTIONAL_DEPS entry that is never
+        auto-installed — from generic absence, so the indicator can show
+        an actionable hint instead of a bare ✗.
+        """
+        try:
+            import openEMS  # noqa: F401
+        except ImportError as exc:
+            if "h5py" in str(exc):
+                return "h5py missing"
+        return "analytical only"
+
     def subprocess_env(self, py_version: tuple[int, int] | None = None,
                        ) -> dict[str, str] | None:
         """Return an env dict for subprocess.Popen() that makes openEMS

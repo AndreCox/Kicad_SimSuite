@@ -142,7 +142,10 @@ class EMSimulationPanel(wx.Panel):
         self._log("EM Simulation Panel — ready.\n")
         if not app_config.openems_available:
             self._log("openEMS not detected. Analytical models available.\n")
-            self._log("  Install: export OPENEMS_PREFIX=<path>\n")
+            if "h5py" in app_config.openems_unavailable_reason():
+                self._log("  Cause: h5py missing — pip install h5py\n")
+            else:
+                self._log("  Install: export OPENEMS_PREFIX=<path>\n")
 
     def _update_openems_indicator(self):
         if app_config.openems_available:
@@ -152,7 +155,8 @@ class EMSimulationPanel(wx.Panel):
                 self._openems_indicator.SetLabel("openEMS ✓")
             self._openems_indicator.SetForegroundColour(wx.Colour(0, 128, 0))
         else:
-            self._openems_indicator.SetLabel("openEMS ✗ (analytical only)")
+            self._openems_indicator.SetLabel(
+                f"openEMS ✗ ({app_config.openems_unavailable_reason()})")
             self._openems_indicator.SetForegroundColour(wx.Colour(200, 0, 0))
 
     def _log(self, msg: str):

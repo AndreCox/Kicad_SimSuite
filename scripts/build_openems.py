@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,8 +33,14 @@ PROJECT_DIR = SCRIPT_DIR.parent                          # repo root
 SUITE_DIR = PROJECT_DIR / "simsuite"
 VENDOR_DIR = SUITE_DIR / "vendor" / "openems"
 
-DEFAULT_OPENEMS_VERSION = "0.0.36"
-DEFAULT_CSXCAD_VERSION = "0.6.2"
+# Pinned to the exact upstream master commits that produced the working
+# vendor bundle (Dec 2026 build): the former tag defaults (openEMS 0.0.36 /
+# CSXCAD 0.6.2) predate the VTK 9.5 const-correctness fixes and fail to
+# compile against Fedora 44's vtk-9.5.2 (CSPrimPolyhedronReader GetNextCell
+# binding).  Upstream ships newer tags (CSXCAD v0.7.0, openEMS v0.37.0) —
+# evaluate an upgrade with the full e2e battery before moving these pins.
+DEFAULT_OPENEMS_VERSION = "be4d436e0c9f0a5821d83e44d2a7776ed032aec9"
+DEFAULT_CSXCAD_VERSION = "8fb6dd467a1de0e1e09e708a0f641a03935272de"
 DEFAULT_BUILD_DIR = Path("/tmp/openems-build-src")
 
 log = logging.getLogger("build_openems")
@@ -120,11 +127,30 @@ def run(cmd: list[str], *, cwd: Path, env: dict | None = None, check: bool = Tru
 #  Build stages
 # ---------------------------------------------------------------------------
 
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _ref(version: str) -> str:
+    """Git ref for a version string: SHAs pass through, tags get the 'v'."""
+    return version if _SHA_RE.match(version) else f"v{version}"
+
+
 def clone_or_update(repo_url: str, tag: str, dest: Path) -> None:
-    """Shallow-clone or fetch a git repo at the given tag."""
+    """Shallow-clone or fetch a git repo at the given tag or commit SHA."""
+    is_sha = bool(_SHA_RE.match(tag))
     if (dest / ".git").is_dir():
         log.info("Updating existing clone: %s", dest)
-        run(["git", "fetch", "--tags", "--depth", "1", "origin", tag], cwd=dest)
+        if is_sha:
+            # GitHub serves reachable SHA fetches even on shallow repos.
+            run(["git", "fetch", "--depth", "1", "origin", tag], cwd=dest)
+        else:
+            run(["git", "fetch", "--tags", "--depth", "1", "origin", tag], cwd=dest)
+        run(["git", "checkout", tag], cwd=dest)
+    elif is_sha:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "clone", "--depth", "1", repo_url, str(dest)],
+            cwd=dest.parent)
+        run(["git", "fetch", "--depth", "1", "origin", tag], cwd=dest)
         run(["git", "checkout", tag], cwd=dest)
     else:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -139,7 +165,7 @@ def build_csxcad(version: str, build_dir: Path, install_prefix: Path, nproc: int
     src = build_dir / "CSXCAD"
     clone_or_update(
         "https://github.com/thliebig/CSXCAD.git",
-        f"v{version}",
+        _ref(version),
         src,
     )
 
@@ -165,7 +191,7 @@ def build_openems(version: str, build_dir: Path, install_prefix: Path, csxcad_cm
     src = build_dir / "openEMS"
     clone_or_update(
         "https://github.com/thliebig/openEMS.git",
-        f"v{version}",
+        _ref(version),
         src,
     )
 
@@ -191,6 +217,68 @@ def build_openems(version: str, build_dir: Path, install_prefix: Path, csxcad_cm
     run(["make", f"-j{nproc}"], cwd=bld)
     run(["make", "install"], cwd=bld)
     log.info("openEMS installed → %s", install_prefix)
+
+
+# ---------------------------------------------------------------------------
+#  Python bindings
+# ---------------------------------------------------------------------------
+
+def install_python_bindings(prefix: Path, build_dir: Path) -> None:
+    """Build CSXCAD + openEMS Cython bindings for the running interpreter.
+
+    cmake only builds bindings under CSXCAD_BUNDLED (a flat lib/CSXCAD
+    layout for pip wheels); the vendor bundle needs the classic per-ABI
+    site-packages layout, which only setup.py produces.  openEMS.pyx
+    cimports CSXCAD/*.pxd, so the CSXCAD package dir is symlinked into
+    the openEMS tree for the build and removed afterwards.  Note:
+    openEMS.pyx imports h5py at module init — h5py is an OPTIONAL_DEPS
+    entry and is deliberately NOT bundled here; verify_install reports
+    its absence as a hint rather than a build failure.
+    """
+    py = sys.executable
+    csxcad_py = build_dir / "CSXCAD" / "python"
+    openems_py = build_dir / "openEMS" / "python"
+    env = os.environ.copy()
+    env["CSXCAD_INSTALL_PATH"] = str(prefix)
+    env["OPENEMS_INSTALL_PATH"] = str(prefix)
+    env["CSXCAD_PYSRC_PATH"] = str(csxcad_py)
+
+    log.info("CSXCAD bindings (%s)", py)
+    run([py, "setup.py", "build_ext", "--inplace"], cwd=csxcad_py, env=env)
+
+    log.info("openEMS bindings (%s)", py)
+    created = []
+    for target in (openems_py / "CSXCAD", openems_py / "openEMS" / "CSXCAD"):
+        if not target.exists():
+            target.symlink_to(csxcad_py / "CSXCAD")
+            created.append(target)
+    try:
+        run([py, "setup.py", "build_ext", "--inplace"], cwd=openems_py, env=env)
+    finally:
+        for target in created:
+            target.unlink(missing_ok=True)
+
+    # Install into the per-ABI site-packages dir, skipping foreign-ABI .so
+    # files, Cython-generated .cpp, and caches (the vendor layout keeps none
+    # of those — compare the python3.11 tree).
+    py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    abi_tag = f"cpython-{sys.version_info.major}{sys.version_info.minor}"
+    sp = prefix / "lib" / py_tag / "site-packages"
+    sp.mkdir(parents=True, exist_ok=True)
+
+    def _ignore(_root: str, names: list[str]) -> set[str]:
+        drop = {"__pycache__"}
+        for n in names:
+            if n.endswith(".cpp") or ("cpython-" in n and abi_tag not in n):
+                drop.add(n)
+        return drop
+
+    for pkg_dir in (csxcad_py / "CSXCAD", openems_py / "openEMS"):
+        dest = sp / pkg_dir.name
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(pkg_dir, dest, ignore=_ignore)
+        log.info("installed %s → %s", pkg_dir.name, dest)
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +330,13 @@ def verify_install(prefix: Path) -> bool:
         log.info("✓ CSXCAD imported successfully")
         return True
     except ImportError as e:
+        if "h5py" in str(e):
+            log.warning(
+                "⚠ bindings load fine but h5py is missing — openEMS.pyx "
+                "imports it at module init and h5py is an OPTIONAL_DEPS "
+                "entry (pip install h5py); the plugin degrades to "
+                "analytical EM until it is present")
+            return True
         log.error("✗ Import failed: %s", e)
         return False
     finally:
@@ -322,6 +417,13 @@ def main() -> None:
         args.openems_version, args.build_dir, VENDOR_DIR,
         str(csxcad_cmake), args.nproc,
     )
+
+    # 4b. Python bindings for the running interpreter (setup.py route —
+    #     cmake only builds bindings under CSXCAD_BUNDLED, flat wheel layout)
+    log.info("")
+    log.info("--- Building Python bindings (cpython-%d%d) ---",
+             sys.version_info.major, sys.version_info.minor)
+    install_python_bindings(VENDOR_DIR, args.build_dir)
 
     # 5. Verification
     log.info("")
