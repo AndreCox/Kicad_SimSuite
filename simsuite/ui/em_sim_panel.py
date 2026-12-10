@@ -19,9 +19,13 @@ import wx
 
 from simsuite.app.config import config as app_config
 from simsuite.app.field_calculator import (
+    HALL_CARRIER_DENSITY_M3,
+    HALL_PLATE_BIAS_A,
+    HALL_PLATE_THICKNESS_M,
     SensorRegion,
     b_field_grid_mt,
     compute_b_field_from_current,
+    hall_output_v,
 )
 from simsuite.core.board import BoardData
 from simsuite.em.field_visualizer_3d import find_field_dump
@@ -742,11 +746,26 @@ class EMSimulationPanel(wx.Panel):
             wx.CallAfter(self._log,
                 f"  Skin depth (@1MHz): {result.skin_depth_um:.1f} µm\n")
 
-            # Sensor output voltage estimate (Hall sensor: Vh = Kh * I * B)
-            kh_typical = 0.01  # typical Hall sensor sensitivity, V/(A·T)
-            v_hall = kh_typical * current_a * (result.b_center_mt * 1e-3)  # T
+            # Hall-plate output — physical relation V_H = I_bias·B_axis/(n·e·t)
+            # (field_calculator.hall_output_v, documented plate parameters).
+            # The plate senses the component of B along its normal
+            # (sensor.axis); the measured current only sets B — it never
+            # multiplies the sensitivity directly (audit §7).
+            b_comps = result.b_center_vector  # (Bx, By, Bz), Tesla
+            comp = {'x': 0, 'y': 1, 'z': 2}[sensor.axis.lower()]
+            v_hall = hall_output_v(b_comps, sensor.axis)
+            dom = max(range(3), key=lambda i: abs(b_comps[i]))
+            names = ('Bx', 'By', 'Bz')
             wx.CallAfter(self._log,
-                f"  Hall output (est.): {v_hall*1e6:.2f} µV\n")
+                f"  Hall output (est.): {v_hall*1e6:+.2f} µV — plate senses "
+                f"{names[comp]} ({b_comps[comp]*1e3:+.4f} mT); dominant "
+                f"{names[dom]} ({b_comps[dom]*1e3:+.4f} mT)\n")
+            wx.CallAfter(self._log,
+                f"  (V_H = I_bias·B/(n·e·t): I_bias={HALL_PLATE_BIAS_A*1e3:.0f} mA, "
+                f"n={HALL_CARRIER_DENSITY_M3:.0e} m⁻³, "
+                f"t={HALL_PLATE_THICKNESS_M*1e6:.0f} µm; DC/low-f. A straight "
+                "trace directly below gives an IN-PLANE field — a z-normal "
+                "plate reads ~0 there.)\n")
 
         if first_field is not None:
             wx.CallAfter(self._plot_field_map, *first_field)

@@ -17,7 +17,7 @@ Verdict summary:
 | openEMS FDTD setup | Sound; demo-line Z0 needs a mesh-refinement check | Low |
 | Crosstalk analytical model | **Accurate** — rewritten on H-J + Simonovich (§12) | High → fixed |
 | B-field / current-sensor analytics | **Accurate** — closed-form finite-wire Biot-Savart (§6, fixed in `7d0b300`) | Critical → fixed |
-| Hall-output estimate | Fabricated constant, orientation ignored | Medium |
+| Hall-output estimate | **Accurate** — physical V_H = I_bias·B_axis/(n·e·t), orientation-projected (§14) | Medium → fixed |
 | Flux / mutual inductance / "coupling coefficient" | Crude + one placeholder definition | Medium |
 | README / UI claim wording | Several overclaims (fixed in this commit) | Low |
 
@@ -236,7 +236,7 @@ The FDTD path (`compute_b_field_fdtd`, B = μ₀H from openEMS H-field data) is
 physically sound; it had one dead assignment (flux computed then immediately
 recomputed) — removed in this commit.
 
-## 7. Hall-output estimate — Medium
+## 7. Hall-output estimate — Medium → **FIXED in §14**
 
 `em_sim_panel.py` estimates `V_hall = kh_typical · I_measured · B` with
 `kh_typical = 0.01 V/(A·T)` commented "typical Hall sensor sensitivity".
@@ -417,6 +417,43 @@ touching the convolution method (already accurate):
 - **Tests**: `tests/test_eye_metrics_accuracy.py` (10) + existing
   `test_eye_numpy.py` (13) pass. Suite: 294 passed, 1 skipped under
   `-m "not slow"` (2 deselected slow).
+
+## 14. Loop iteration #4 addendum (2026-12-10) — Hall-output estimate
+
+§7 fixed by replacing the fabricated `kh_typical·I_measured·|B|`
+product with the standard thin-plate Hall-effect relation:
+
+- **New shared model** `field_calculator.hall_output_v(b_vector_t, axis)`:
+  V_H = I_bias·B_axis/(n·e·t) with documented, replaceable plate
+  parameters (I_bias = 5 mA, n = 1e21 m⁻³ Si-ish, t = 50 µm;
+  e = 1.602176634e-19 C — SI 2019 exact). The measured (primary)
+  current no longer multiplies the sensitivity directly — it only
+  sets B through the field calculation (§6 fix).
+- **Orientation honoured**: B is projected onto the plate normal
+  (`SensorRegion.axis`). A sensor directly above a straight trace
+  sees a purely in-plane field → a z-normal plate honestly reads ~0;
+  the EM panel log now shows the sensed component AND the dominant
+  component, plus the formula and DC/low-f validity.
+- **Single source of truth**: `scripts/render_em_sensor_figures.py`
+  imports the same constants + function (previously inline duplicates
+  with a rounded e = 1.602e-19 — curve values shift 1.1e-4 relative,
+  imperceptible; the fig6 geometry is verified purely Bz, so
+  |B| == B_axis there exactly).
+- **Verified** (`tests/test_hall_estimate_accuracy.py`, 9 tests):
+  known-value hand computation (62.415 mV at 0.1 T → sensitivity
+  0.6241509 V/T), bias linearity, exact SI charge constant, axis
+  projection/casing/invalid-axis, and two end-to-end field geometries
+  against closed-form finite-wire fields (rel err ≤ 1e-9): sensor
+  above trace (Bx = Bz = 0 exactly, By = −1.897367e-4 T at 5 A/5 mm)
+  and in-plane lateral sensor (Bx = By = 0 exactly, Bz = 9.97786e-4 T
+  at 1 mm). wx smoke test PASS on host python3.14 (panel constructs;
+  `_run_current_sensor` uses `hall_output_v`, no `kh_typical`).
+- **Remaining caveats**: plate offset/spin-voltage not modelled; no
+  skin/proximity correction (DC/low-f only); order-of-magnitude design
+  estimate, not a device simulation. Integrated sensor ICs (amplified,
+  concentrator-loaded) are out of scope — the bare-plate relation is
+  stated in the UI log.
+- Suite: 303 passed, 1 skipped under `-m "not slow"` (294 + 9).
 
 ## Sources
 

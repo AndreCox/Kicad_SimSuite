@@ -443,3 +443,45 @@ def compute_b_field_fdtd(
         flux_density_max_mt=b_max * 1e3,
         mutual_inductance_nh=mutual_nh,
     )
+
+
+# ---------------------------------------------------------------------------
+#  Hall-effect output estimate
+# ---------------------------------------------------------------------------
+
+# Documented, replaceable silicon Hall-plate parameters (the same values
+# scripts/render_em_sensor_figures.py cites on its figures):
+HALL_PLATE_BIAS_A = 5e-3            # bias current through the plate [A]
+HALL_CARRIER_DENSITY_M3 = 1e21      # carrier density n [1/m^3], Si-ish
+HALL_PLATE_THICKNESS_M = 50e-6      # active-layer thickness [m]
+ELECTRON_CHARGE_C = 1.602176634e-19  # elementary charge [C] — SI 2019 exact
+
+
+def hall_output_v(b_vector_t, axis: str = "z",
+                  bias_a: float = HALL_PLATE_BIAS_A,
+                  carrier_density_m3: float = HALL_CARRIER_DENSITY_M3,
+                  thickness_m: float = HALL_PLATE_THICKNESS_M) -> float:
+    """Hall-plate output voltage from a B-field vector — Tesla → volts.
+
+    ``V_H = I_bias · B_axis / (n · e · t)`` — the standard thin-plate
+    Hall-effect relation (Hall, *Semiconductors*; Baltes & Kraus,
+    *Hall Devices*): the plate is biased with current ``I_bias``; the
+    Lorentz force stacks charge across it until the transverse field
+    balances.  The sensitivity ``1/(n·e·t)`` is a PLATE property — the
+    measured (primary) current never enters the formula; it only sets
+    B through the field calculation.
+
+    ``b_vector_t`` is ``(Bx, By, Bz)`` in Tesla; ``axis`` selects the
+    plate's sensitive (normal) direction, so orientation is honoured:
+    a straight trace directly below a z-normal plate produces an
+    in-plane field and reads ~0 here (audit §7).
+
+    Validity: DC/low frequency — no skin/proximity correction in the
+    source conductor, and plate-level offset/spin-voltage effects are
+    not modelled.  Order-of-magnitude design estimate, not a device
+    simulation.
+    """
+    idx = {'x': 0, 'y': 1, 'z': 2}[axis.lower()]
+    b_axis = float(np.asarray(b_vector_t, dtype=float)[idx])
+    return bias_a * b_axis / (carrier_density_m3
+                              * ELECTRON_CHARGE_C * thickness_m)

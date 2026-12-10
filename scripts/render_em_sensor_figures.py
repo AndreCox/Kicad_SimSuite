@@ -30,7 +30,14 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
-from simsuite.app.field_calculator import SensorRegion, compute_b_field_from_current
+from simsuite.app.field_calculator import (
+    HALL_CARRIER_DENSITY_M3,
+    HALL_PLATE_BIAS_A,
+    HALL_PLATE_THICKNESS_M,
+    SensorRegion,
+    compute_b_field_from_current,
+    hall_output_v,
+)
 
 MU0 = 4 * np.pi * 1e-7          # H/m
 SIGMA_CU = 5.8e7                # S/m
@@ -40,10 +47,11 @@ F_REF = 1e6                     # Hz, reference frequency for skin depth
 CURRENT_A = 5.0
 SENSOR_SIZE_MM = 1.0
 
-# Hall element assumptions (documented on the figure):
-HALL_BIAS_A = 5e-3              # bias current through the Hall element
-HALL_CARRIER_DENSITY = 1e21     # 1/m^3 (Si-ish)
-HALL_THICKNESS_M = 50e-6        # 50 um active layer
+# Hall element assumptions — shared with simsuite.app.field_calculator so
+# the figures and the EM panel can never drift apart (documented on fig6):
+HALL_BIAS_A = HALL_PLATE_BIAS_A
+HALL_CARRIER_DENSITY = HALL_CARRIER_DENSITY_M3
+HALL_THICKNESS_M = HALL_PLATE_THICKNESS_M
 
 # The analytical path ignores the mesh arrays; pass tiny dummies to satisfy
 # the signature without allocating megabytes.
@@ -156,8 +164,10 @@ def render_sensor_sweep_figure(out_dir: str) -> str:
         res = b_at_point(pts, 15.0, 5.0 + off)
         b_mt.append(res.b_center_mt)
         mut_nh.append(res.mutual_inductance_nh)
-        v_h = HALL_BIAS_A * res.b_center_mt * 1e-3 / (
-            HALL_CARRIER_DENSITY * 1.602e-19 * HALL_THICKNESS_M)
+        # In this geometry (sensor in the trace plane, lateral offset) the
+        # field of the straight trace is purely out-of-plane, so the z-normal
+        # plate sees all of it — |B| and Bz coincide here.
+        v_h = hall_output_v(res.b_center_vector, 'z')
         v_hall_uv.append(v_h * 1e6)
 
     ax = axes[1]
