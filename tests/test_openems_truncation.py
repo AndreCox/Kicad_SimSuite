@@ -22,6 +22,8 @@ from simsuite.si.openems_bridge import (
     _scan_openems_warnings,
     _truncation_warning,
 )
+from simsuite.si.stackup import DielectricLayer, StackupBuild
+from simsuite.si.trace_extractor import TraceNet, TraceSegment
 
 STATS_TEMPLATE = (
     "101101\t% number of cells\n"
@@ -123,6 +125,56 @@ def test_scan_tolerates_missing_stderr():
     assert _scan_openems_warnings(None) == []
     assert _scan_openems_warnings('') == []
     assert _scan_openems_warnings('nothing pathological here\n') == []
+
+
+def _fail_fast_project(max_timesteps: int = 1000) -> OpenEMSProject:
+    project = OpenEMSProject(OpenEMSConfig(max_timesteps=max_timesteps))
+    project.set_stackup(
+        StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]))
+    project.set_board_bounds(0, 0, 6, 4)
+    net = TraceNet('MS', [TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0),
+                                       0.8, 4.0)])
+    project.add_microstrip_trace(net, {3: 0.8})
+    project.add_trace_ports(net)
+    return project
+
+
+def test_run_failure_branch_still_reports_truncation(tmp_path):
+    """A truncated run that ALSO fails post-processing (rc != 0, no
+    touchstone) must still carry the structured truncation warning and
+    the scanned openEMS warnings — not just the raw stderr.  Empirical
+    basis: openEMS writes openEMS_stats.txt even when the cap is hit
+    (verified with a real 50-step capped run)."""
+    project = _fail_fast_project(max_timesteps=1000)
+    _write_stats(tmp_path, 1000)  # iters >= cap -> truncated
+    project._run_script = lambda script, pybin, timeout: (
+        1, '', REAL_BIGCAP_STDERR)
+    result = project.run(sim_path=str(tmp_path))
+    assert result.success is False
+    assert result.touchstone_path is None
+    assert result.truncation_warning is not None
+    assert '1000' in result.truncation_warning
+    assert any('Max. number of timesteps was reached' in w
+               for w in result.warnings)
+
+
+def test_run_smatrix_failure_branch_reports_truncation(tmp_path):
+    """run_smatrix: a per-port run that fails AND was truncated must
+    surface both the port error and the truncation/warning fields."""
+    project = _fail_fast_project(max_timesteps=1000)
+    port_dir = tmp_path / '_port1'
+    port_dir.mkdir(parents=True)
+    (port_dir / 'openEMS_stats.txt').write_text(
+        STATS_TEMPLATE.format(iters=1000))
+    project._run_script = lambda script, pybin, timeout: (
+        1, '', REAL_BIGCAP_STDERR)
+    result = project.run_smatrix(sim_path=str(tmp_path))
+    assert result.success is False
+    assert 'port 1 run failed' in result.stderr
+    assert result.truncation_warning is not None
+    assert 'port 1' in result.truncation_warning
+    assert any('Max. number of timesteps was reached' in w
+               for w in result.warnings)
 
 
 if __name__ == '__main__':

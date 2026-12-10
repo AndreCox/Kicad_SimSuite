@@ -540,6 +540,14 @@ class EMSimulationPanel(wx.Panel):
                     "E/H dumps ready — click Render 3D Fields")
         else:
             wx.CallAfter(self._log, "  Simulation failed.\n")
+            # Structured openEMS diagnostics (truncation, PEC demotion, ...)
+            # are attached to failed results too — surface them before the
+            # raw stderr dump instead of leaving them buried in it.
+            if result.truncation_warning:
+                wx.CallAfter(self._log,
+                    f"  WARNING: {result.truncation_warning}\n")
+            for wline in (result.warnings or []):
+                wx.CallAfter(self._log, f"  NOTE (openEMS): {wline}\n")
             if result.stderr:
                 wx.CallAfter(self._log, result.stderr[-1000:] + "\n")
 

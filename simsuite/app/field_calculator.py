@@ -449,8 +449,19 @@ def compute_b_field_fdtd(
 #  Hall-effect output estimate
 # ---------------------------------------------------------------------------
 
-# Documented, replaceable silicon Hall-plate parameters (the same values
-# scripts/render_em_sensor_figures.py cites on its figures):
+# Representative silicon Hall-plate parameters — TYPICAL, not
+# device-specific (the same values scripts/render_em_sensor_figures.py
+# cites on its figures).  Replace with the chosen sensor's datasheet
+# values for a real design.  Grounding: I_bias = 5 mA is a nominal
+# control current for discrete Hall elements (FW Bell Hall catalog
+# lists "Nominal control current, Icn = 5 mA" for several models);
+# n = 1e21 m^-3 (1e15 cm^-3) is lightly doped Si — R_H = 1/(n·e) ≈
+# 6.2e-3 m^3/C, a high-sensitivity regime; t = 50 µm is an
+# element-scale active thickness.  The resulting default sensitivity
+# 0.624 V/T (≈ 62 µV/G; 12.5 mV/kG at 5 mA) sits at the high end of
+# bare-element catalog scales (FW Bell: BH-702 ≈ 0.15 V/(A·kG),
+# FH-301 8 mV/kG at 10 mA) — same order of magnitude, so treat the
+# µV number as an order-of-magnitude design estimate.
 HALL_PLATE_BIAS_A = 5e-3            # bias current through the plate [A]
 HALL_CARRIER_DENSITY_M3 = 1e21      # carrier density n [1/m^3], Si-ish
 HALL_PLATE_THICKNESS_M = 50e-6      # active-layer thickness [m]

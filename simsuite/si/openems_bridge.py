@@ -728,6 +728,14 @@ class OpenEMSProject:
             stdout=stdout,
             stderr=stderr,
             n_ports=len(self._ports),
+            # A truncated run can ALSO fail post-processing (empty probe
+            # DFT -> no touchstone, rc != 0); the truncation warning and
+            # scanned openEMS warnings must still be surfaced, not buried
+            # in the raw stderr dump.  (Empirically verified: openEMS
+            # writes openEMS_stats.txt even when the cap is hit.)
+            truncation_warning=_truncation_warning(
+                str(sp), self._config.max_timesteps),
+            warnings=_scan_openems_warnings(stderr),
         )
 
     def run_smatrix(self, sim_path: str = '/tmp/simsuite_openems_smatrix',
@@ -764,6 +772,16 @@ class OpenEMSProject:
                 returncode, _stdout, stderr = self._run_script(script, python_bin, timeout)
                 npz = Path(port_sim) / f's_col_{j}.npz'
                 if returncode != 0 or not npz.exists():
+                    # The failed port's run may still have been truncated
+                    # (stats file is written even when the cap is hit);
+                    # surface that instead of only the rc/error text.
+                    warn = _truncation_warning(port_sim, self._config.max_timesteps)
+                    if warn:
+                        truncations.append(f'port {j}: {warn}')
+                    for wline in _scan_openems_warnings(stderr):
+                        tagged = f'port {j}: {wline}'
+                        if tagged not in warnings:
+                            warnings.append(tagged)
                     errors.append(f'port {j} run failed (rc={returncode}): '
                                   f'{(stderr or "").strip()[-400:]}')
                     break
@@ -786,6 +804,9 @@ class OpenEMSProject:
                 result.runs_completed += 1
             if len(columns) != n or freq is None:
                 result.stderr = '\n'.join(errors) or f'only {len(columns)}/{n} columns computed'
+                if truncations:
+                    result.truncation_warning = '; '.join(truncations)
+                result.warnings = warnings
                 return result
             s_matrix = np.empty((len(freq), n, n), dtype=complex)
             for j, col in enumerate(columns):

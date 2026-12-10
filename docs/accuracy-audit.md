@@ -564,6 +564,50 @@ in the script).
 - **Tests**: `tests/test_openems_truncation.py` now 10 tests (fixtures are
   real captured stderr). Suite: **319 passed**, 1 skipped, 2 deselected.
 
+## 17. Loop iteration #7 addendum (2026-12-10) — failure-branch diagnostics, FEXT polarity verification, Hall parameter provenance
+
+**Truncation diagnostics had a failure-branch gap — found empirically, fixed.**
+A truncated run can ALSO fail post-processing (19 ps of probe signal → empty
+DFT → no touchstone → rc ≠ 0), and `4dd7449`/`0fe4399` attached
+`truncation_warning`/`warnings` only on the success path — so a failed run
+lost exactly the diagnostics it needed. Verified empirically with a real
+50-step capped run (`success=False`): openEMS DOES write
+`openEMS_stats.txt` when the cap is hit ("50 % number of iterations"), so
+detection was possible; the bridge returned `truncation_warning=None`.
+Fix: `run()` and `run_smatrix()` failure branches now attach the truncation
+warning + scanned openEMS warnings (port-tagged); the EM panel logs the
+structured diagnostics before the raw stderr dump on failure. 2 regression
+tests (file now 12 tests; suite **321 passed**, 1 skipped, 2 deselected).
+
+**FEXT polarity verified against the published waveform (audit §12 open
+question — queue item).** Simonovich full text re-read: "In this example,
+the negative going FEXT pulse is the derivative of the aggressor's rising
+edge at TD. The opposite is true on the falling edge of an aggressor." —
+Fig. 5/6 are the microstrip case, and FEXT is reduced/eliminated in
+homogeneous stripline. The implemented model `Vf = (Va/2)(Ke−Km)·TD/TR`
+with Km > Ke (verified for every microstrip case, §12) gives a negative-
+going `fext_v` on a rising edge — polarity matches; the homogeneous limit
+(Ke′ = Km → Vf = 0) matches the stripline statement; `fext_db = |Vf|/Va`
+is consistent with Simonovich's Kf amplitude-ratio definition (eq 11).
+
+**Hall-plate code parameters labelled TYPICAL + grounded (queue item).**
+`field_calculator.py` constants (I_bias 5 mA, n 1e21 m⁻³, t 50 µm) are
+representative, not device-specific — the code comment now says so and
+cites the grounding: 5 mA is a nominal control current for discrete Hall
+elements (FW Bell catalog, "Nominal control current, Icn = 5 mA"); the
+default sensitivity 0.624 V/T (≈ 62 µV/G at 5 mA) sits at the high end of
+bare-element catalog scales (FW Bell BH-702 ≈ 0.15 V/(A·kG), FH-301
+8 mV/kG at 10 mA) — same order, so the µV number stays an order-of-
+magnitude design estimate. Audit-level provenance: §16 source 16. Replace
+with datasheet values for a real sensor design.
+
+**Z0 study data file updated:** `/tmp/z0_mesh_results.json` now records all
+five runs (0.2/0.15 mm clean; 0.1 mm PML_8 truncated at 81k AND 250k caps;
+0.1 mm PML_16 clean) with probe-window, |S21|max and iteration diagnostics;
+truncated entries are explicitly flagged unusable. Root-cause reading stays
+open per §16 finding 2 (two hypotheses, not separated by the experiments
+run).
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
