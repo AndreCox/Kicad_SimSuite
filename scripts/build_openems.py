@@ -57,25 +57,28 @@ def check_prerequisites() -> list[str]:
     if not (inc / "Python.h").exists():
         missing.append(f"Python headers not found ({inc}/Python.h) — install python3-devel")
 
-    # C++ library headers (best-effort; not every one is strictly required)
-    header_checks = [
-        ("/usr/include/boost/version.hpp",           "boost-devel"),
-        ("/usr/include/hdf5.h",                      "hdf5-devel"),
-        ("/usr/include/vtk-9.2/vtkSmartPointer.h",   "vtk-devel"),
-        ("/usr/include/pugixml.hpp",                 "pugixml-devel"),
-        ("/usr/include/fparser.hh",                  "fparser-devel"),
+    # C++ library headers (best-effort; not every one is strictly required).
+    # Fedora moves versioned include dirs around (vtk-9.2 → vtk by 9.5), so
+    # each check carries candidate paths — any hit satisfies it.
+    vtk_candidates = ["/usr/include/vtk/vtkSmartPointer.h"]
+    vtk_candidates += [str(p) for p in Path("/usr/include").glob("vtk-*/vtkSmartPointer.h")]
+    header_checks: list[tuple[list[str], str]] = [
+        (["/usr/include/boost/version.hpp"], "boost-devel"),
+        (["/usr/include/hdf5.h"], "hdf5-devel"),
+        (vtk_candidates, "vtk-devel"),
+        (["/usr/include/pugixml.hpp"], "pugixml-devel"),
+        (["/usr/include/rapidjson/rapidjson.h"], "rapidjson-devel"),
     ]
-    header_checks.append(
-        ("/usr/include/rapidjson/rapidjson.h",       "rapidjson-devel"),
-    )
 
-    for header, pkg in header_checks:
-        if not Path(header).exists():
-            # Some systems install headers to slightly different paths
-            import glob
-            alt = glob.glob(header.replace(".hpp", "*.hpp").replace(".h", "*.h").replace("*", "**/*"), recursive=True)
-            if not alt:
-                missing.append(f"header not found: {header} — install {pkg}")
+    for paths, pkg in header_checks:
+        if not any(Path(p).exists() for p in paths):
+            missing.append(
+                f"header not found (tried {len(paths)} path(s), e.g. {paths[0]}) — install {pkg}")
+
+    # NOTE: fparser is deliberately NOT checked — CSXCAD ships it in
+    # third_party/ (cloned with the source tree), and a previously built
+    # install prefix may provide it.  The old system-header requirement
+    # false-failed on Fedora 44 (no fparser-devel package in play).
 
     return missing
 
