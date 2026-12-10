@@ -14,7 +14,7 @@ Verdict summary:
 | S-parameter TDR + group delay | **Accurate**, matches vendor guidance | — |
 | Eye diagram — convolution method | **Accurate** (standard PRBS⊛S21 approach) | — |
 | Eye diagram — metric definitions | **Accurate** — 3σ + BER-referenced heights added, display metrics relabelled (§13) | Medium → fixed |
-| openEMS FDTD setup | Sound; demo-line Z0 needs a mesh-refinement check | Low |
+| openEMS FDTD setup | Sound; demo-line Z0 mesh study done (§4/§16) — FDTD Z0 structurally ~14 % below closed-form, quote closed-form; truncation + stderr pathologies now surfaced | Low |
 | Crosstalk analytical model | **Accurate** — rewritten on H-J + Simonovich (§12) | High → fixed |
 | B-field / current-sensor analytics | **Accurate** — closed-form finite-wire Biot-Savart (§6, fixed in `7d0b300`) | Critical → fixed |
 | Hall-output estimate | **Accurate** — physical V_H = I_bias·B_axis/(n·e·t), orientation-projected (§14) | Medium → fixed |
@@ -141,12 +141,19 @@ Notes (not errors):
   aligned rather than following the "thirds rule" (mesh lines at 1/3, 2/3 of
   metal edges) that the openEMS community recommends for microstrip impedance
   accuracy. The TDR plateau (~61 Ω) sits 14 % below the IPC-2141 closed-form
-  value for the same geometry (71.3 Ω) — within the usual spread of coarse
-  thin-metal FDTD vs closed-form, but a mesh-refinement check should be run
-  before quoting a demo-line Z0 anywhere.
+  value for the same geometry (71.3 Ω). **Mesh-refinement check completed
+  (§16): the deviation is structural, not a resolution artifact** — refining
+  0.2 → 0.15 → 0.1 mm moves Z0 59.0 → 62.4 → 61.3 Ω (−17.4 → −12.7 →
+  −14.3 % vs closed-form), never converging. Quote closed-form Z0; use FDTD
+  for relative comparisons, timing and field shape.
 - Third-party claim (cloudHPC blog, 2026-12-01) that openEMS reproduces
   measured microstrip-antenna resonant frequencies within 0.2–0.6 %:
-  indicative only, single unverified source; not used for any SimSuite claim.
+  **independently corroborated** (arXiv 2610.28496 patch tutorial 2.435 vs
+  2.43 GHz = 0.2 %; EdgeFEM comparison 0.51 %; V2X solver comparison
+  openEMS vs CST 0.7 %) — with the documented caveat that the accuracy
+  holds for well-converged meshes; under-resolved staircased designs drift
+  by a few % (up to 4.5 % on multi-resonance patches). Not used for any
+  SimSuite claim.
 
 ## 5. Crosstalk analytical model — NOT ACCURATE (High) → **FIXED in §12**
 
@@ -429,6 +436,13 @@ product with the standard thin-plate Hall-effect relation:
   e = 1.602176634e-19 C — SI 2019 exact). The measured (primary)
   current no longer multiplies the sensitivity directly — it only
   sets B through the field calculation (§6 fix).
+- **Plate-parameter provenance (iteration #6):** the parameter set matches
+  published practice — electricalflux.com worked example (SS49E-class Si
+  element): I_bias 5 mA, n = 1e21 m⁻³, t = 100 µm → 156 mV at 0.5 T (our
+  t = 50 µm is the same order; sensitivity 1/(n·e·t) = 125 V/(A·T) vs the
+  "~100 V/(A·T)" typical quoted in Hall-device reviews); FW Bell GaAs GH
+  series: 5 mA nominal control current. Still a design-order estimate,
+  not a device simulation.
 - **Orientation honoured**: B is projected onto the plate normal
   (`SensorRegion.axis`). A sensor directly above a straight trace
   sees a purely in-plane field → a z-normal plate honestly reads ~0;
@@ -478,6 +492,78 @@ as suspicious. Numeric reproduction (PDB Vout rail, 0.5 mm cells,
 - Load pads reading NaN on the dominant layer are expected: pads sit on
   top copper, current enters the planes through via coupling.
 
+## 16. Loop iterations #5–#6 addendum (2026-12-10) — FDTD truncation, stderr pathology scan, demo-line Z0 mesh study
+
+**Truncation bug found (iteration #5):** the 0.1 mm re-run of the demo
+microstrip (`scripts/z0_mesh_convergence.py`) returned non-physical
+S-parameters (|S21| = 1.038 > 1, Z_dc ≈ 950 Ω). Root cause: the run hit
+`max_timesteps` with an undecayed residual field — the port-probe DFT
+window was truncated (probe 15.5 ns vs excitation 5.73 ns; residual
+0.57 % of peak). The decay tail does NOT shrink with cell size — finer
+meshes need MORE steps, never fewer.
+
+**Bridge hardening:**
+- `4dd7449`: generated scripts request `dump_statistics=True`;
+  `_truncation_warning()` parses `% number of iterations` from
+  `openEMS_stats.txt` and warns when the cap was hit; surfaced on
+  `SimulationResult`/`SMatrixResult.truncation_warning`, logged by the
+  EM panel. `scripts/z0_mesh_convergence.py` caps at `400k·(0.2/res)`
+  steps and flags probe-window truncation.
+- `0fe4399`: `_scan_openems_warnings()` — openEMS itself announces every
+  pathology on stderr (`Max. number of timesteps was reached…`,
+  `Not enough lines in direction: N, resetting to PEC`, `…smaller than
+  three times the excitation`, `timestep seems to be very small`). Known
+  lines are deduped into `SimulationResult.warnings` /
+  `SMatrixResult.warnings` (port-tagged) and logged as `NOTE (openEMS)`;
+  benign noise (`Unused primitive`) is filtered. Verified against the
+  captured real stderr of both pathological and clean runs.
+
+**Demo-line Z0 mesh study — the §4 refinement check, completed:**
+
+| Mesh | PML | Run health | Z_dc (quasi-DC from S11) | dev vs closed-form |
+|---|---|---|---|---|
+| 0.20 mm | 8 | clean, natural termination | 59.03 Ω | −17.4 % |
+| 0.15 mm | 8 | clean, natural termination | 62.42 Ω | −12.7 % |
+| 0.10 mm | 8 | **pathological** — energy plateaued at −7.15 dB, cap hit, S-params garbage | — | — |
+| 0.10 mm | 16 | clean, natural termination (104 s; z-PML→PEC) | 61.28 Ω | −14.3 % |
+
+Closed-form references: Hammerstad–Jensen 71.75 Ω (εeff 3.105),
+IPC-2141A 71.30 Ω (t = 35 µm). Extraction: Z_dc = 50·(1+|S11(f_min)|)/
+(1−|S11(f_min)|) — the 4 mm line delay (~24 ps) is unresolvable in a
+1 MHz–1 GHz sweep, so no TDR plateau exists to read (method documented
+in the script).
+
+**Findings:**
+1. **The deviation is structural, not a resolution artifact.** Refinement
+   0.2 → 0.15 → 0.1 mm moves Z0 59.0 → 62.4 → 61.3 Ω — non-monotonic,
+   never converging on 71.3–71.8 Ω. The 4-cell trace width and
+   cell-aligned edges (thirds-rule violation) dominate; uniform refinement
+   cannot fix edge placement. **Verdict: quote closed-form Z0 for the
+   demo line; FDTD stays authoritative for relative comparisons, timing
+   and field shape.**
+2. **PML cell budget interacts with resolution.** Setup-only mapping
+   (`FDTD.Run(setup_only=True)`): the z-PML is demoted to PEC whenever the
+   z mesh has fewer cells than the PML budget needs — at 0.2/0.15 mm
+   (PML_8 and PML_16) and at 0.1 mm with PML_16; it stays active only at
+   0.1 mm with PML_8. The active-z-PML run is the one that plateaus
+   (−7.15 dB energy floor, never reaching the −30 dB end criterion);
+   every PEC-z run terminated naturally. The demo stackup is lossless
+   (κ = 0 dielectric, PEC metal), so PML absorption/radiation are the
+   only energy sinks — a late-time UPML instability (a documented openEMS
+   failure mode) then has nowhere to decay to. Two readings fit the data
+   (thin 0.8 mm physical PML absorbing poorly vs active-z-PML late-time
+   instability); the experiment changed both at once, so both stay
+   recorded. Practical rule: keep enough mesh lines per direction for the
+   PML budget, or raise PML cells with resolution; the bridge now surfaces
+   the PEC-reset warning and cap truncation instead of letting them pass
+   silently.
+3. openEMS also warns when NrTS < 3× the excitation length — the demo's
+   `max_timesteps=40000` at 0.2 mm trips it (~44.6k recommended); the
+   truncation warning covers the failure mode if a user refines.
+
+- **Tests**: `tests/test_openems_truncation.py` now 10 tests (fixtures are
+  real captured stderr). Suite: **319 passed**, 1 skipped, 2 deselected.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
@@ -502,7 +588,12 @@ as suspicious. Numeric reproduction (PDB Vout rail, 0.5 mm cells,
    tutorials (PML_8, thirds-rule meshing, transcalc, −40/−50 dB end
    criterion), rfforum microstrip guidance (λ/15–λ/20 meshing).
 9. cloudHPC blog (2026-12-01): openEMS vs measured microstrip antennas,
-   0.2–0.6 % resonant-frequency error — third-party, indicative only.
+   0.2–0.6 % resonant-frequency error. Corroborated (iteration #6):
+   arXiv 2610.28496 (openEMS patch resonance 2.435 vs documented 2.43 GHz,
+   0.2 %); john-hodge.com EdgeFEM comparison (0.51 % resonance difference);
+   V2X antenna solver comparison (openEMS vs CST VSWR minimum 5.89 vs
+   5.85 GHz, 0.7 %); fairbeam docs caveat (mesh/BC-insufficient designs
+   drift by a few %, up to 4.5 % on multi-resonance patches).
 10. DC IR-drop literature: DCIS 2011 PCB PDN FDM analysis; eda-agent PDN
     reference (5-point FVM, harmonic-mean fill); kicad-irdrop (0.5–2.5 % vs
     FEM padne).
@@ -521,3 +612,8 @@ as suspicious. Numeric reproduction (PDB Vout rail, 0.5 mm cells,
     correction, even/odd filling factors, Z0e/Z0o).
 15. QUCS tech notes node75 — H-J single-line Z0/εeff (eqs. 11.4–11.6,
     11.15–11.18) and thickness correction (11.22–11.25).
+16. Hall-plate parameter practice: electricalflux.com Hall-effect worked
+    example (SS49E-class element: 5 mA bias, n = 1e21 m⁻³, 100 µm →
+    156 mV at 0.5 T); FW Bell GH-series GaAs Hall elements (5 mA nominal
+    control current); Hall-device reviews (practical sensitivity
+    ~100 V/(A·T)).
