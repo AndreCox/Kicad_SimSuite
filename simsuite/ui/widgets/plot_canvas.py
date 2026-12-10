@@ -10,7 +10,7 @@ class MplCanvas(FigureCanvasWxAgg):
         super().__init__(parent, -1, self._fig)
         self.Bind(wx.EVT_SIZE, self._on_size)
 
-    def draw(self, drawDC=None):
+    def draw(self, drawDC=None):  # noqa: N803 — mpl API name; renaming breaks the Liskov match
         # Tighten before every render, not just on resize: plot methods
         # ax.clear() + draw() without a size event, leaving default margins
         # that clip negative tick labels (e.g. "-20.5 dB").

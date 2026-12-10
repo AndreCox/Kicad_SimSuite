@@ -938,4 +938,8 @@ class PIPanel(wx.Panel):
         self._log.AppendText("\nBoard changed — re-scanning...\n")
         board_data = getattr(self._plugin, 'board', None)
         if board_data:
-            wx.CallAfter(lambda: self._do_discover(board_data))
+            # Re-run the FULL auto-init (discover + auto-select).  A bare
+            # _do_discover here would clear the rail selection and destroy
+            # the canvas that _auto_init had just built, leaving the panel
+            # with rails listed but nothing selected after a board change.
+            wx.CallAfter(self._auto_init)
