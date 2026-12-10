@@ -31,6 +31,37 @@ class TestConfig(unittest.TestCase):
         result = _detect_openems_prefix()
         self.assertTrue(result is None or isinstance(result, str))
 
+    def test_refresh_openems_rerunnable(self):
+        """refresh_openems() must be safely re-runnable (point-of-use install).
+
+        The EM panel offers an h5py install at runtime; after it succeeds the
+        config must re-detect without a restart.  Both phases assert the
+        reason string only — deterministic regardless of whether the test
+        environment happens to have openEMS importable:
+        blocked-with-h5py → 'h5py missing'; unblocked → 'analytical only'
+        (returned for both a successful and a non-h5py-failed import).
+        """
+        import builtins
+        real_import = builtins.__import__
+        block = {"on": True}
+
+        def fake_import(name, *args, **kwargs):
+            if block["on"] and (name == "openEMS" or name.startswith("openEMS.")):
+                raise ImportError("No module named 'h5py'")
+            return real_import(name, *args, **kwargs)
+
+        cfg = SimSuiteConfig()
+        builtins.__import__ = fake_import
+        try:
+            cfg.refresh_openems()
+            self.assertEqual(cfg.openems_unavailable_reason(), "h5py missing")
+        finally:
+            builtins.__import__ = real_import
+
+        cfg.refresh_openems()
+        self.assertIsInstance(cfg.openems_available, bool)
+        self.assertEqual(cfg.openems_unavailable_reason(), "analytical only")
+
 
 class TestSensorRegion(unittest.TestCase):
     def test_volume(self):
