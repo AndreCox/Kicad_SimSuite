@@ -153,7 +153,9 @@ def main() -> None:
     parser.add_argument("--skip-cpp", action="store_true",
                         help="Skip rebuilding the C++ extension")
     parser.add_argument("--include-vendor", action="store_true",
-                        help="Include vendor/openems/ bundle (built separately)")
+                        help="(default) Include vendor/openems/ bundle")
+    parser.add_argument("--no-vendor", action="store_true",
+                        help="Exclude the vendor/openems/ bundle even when populated")
     args = parser.parse_args()
 
     version = args.version or read_version()
@@ -269,13 +271,18 @@ def main() -> None:
         if src_icon_dir.exists():
             shutil.copytree(str(src_icon_dir), str(icon_dir_res))
 
-        # ── 5. Vendor bundle (optional) ─────────────────────────────────────
+        # ── 5. Vendor bundle (default-on when populated) ────────────────────
         # Runtime detection (app/config.py) looks for the bundle INSIDE the
         # package at simsuite/vendor/openems/ — NOT under resources/. The
         # copytree above deliberately excludes *.so (stale-binary guard), so
         # here we overlay the populated vendor tree including binaries.
-        if args.include_vendor:
-            vendor_src = SUITE_DIR / "vendor" / "openems"
+        # This overlay used to be opt-in (--include-vendor): a bare build
+        # silently shipped a zip whose openEMS python bindings (all *.so)
+        # were dropped by the ignore filter — v0.4.8 caught that before
+        # release. Default-on now, plus the section-6b zip guard below.
+        vendor_src = SUITE_DIR / "vendor" / "openems"
+        vendor_included = (args.include_vendor or not args.no_vendor)
+        if vendor_included:
             if (vendor_src / "lib").is_dir():
                 size_mb = sum(f.stat().st_size for f in vendor_src.rglob("*") if f.is_file()) / 1e6
                 print(f"[packager] Including vendor bundle ({size_mb:.1f} MB) -> plugins/simsuite/vendor/openems")
@@ -283,7 +290,8 @@ def main() -> None:
                                 dirs_exist_ok=True,
                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             else:
-                print("[packager] WARNING: --include-vendor set but vendor/openems/lib not populated")
+                print("[packager] WARNING: vendor/openems/lib not populated — "
+                      "zip will lack openEMS bindings (use scripts/build_openems.py)")
 
         # ── 6. Write the .zip ────────────────────────────────────────────────
         # KiCad PCM looks for metadata.json at the ARCHIVE ROOT, with plugins/
@@ -295,6 +303,33 @@ def main() -> None:
             zip_write_file(zf, plugin_root / "metadata.json", "metadata.json")
             zip_write_dir(zf, plugins_dir, PLUGIN_SUBDIR)
             zip_write_dir(zf, resources_dir.parent, RESOURCES_SUBDIR)
+
+        # ── 6b. Zip contents guard ───────────────────────────────────────────
+        # Fail the build rather than release a zip missing required binaries:
+        # openEMS python bindings for every ABI dir in the source tree, and
+        # the native fast solver when it exists on disk.  (The v0.4.8 build
+        # initially dropped ALL bindings *.so files when the vendor overlay
+        # was skipped — this guard makes that impossible to ship.)
+        with zipfile.ZipFile(str(output)) as zf:
+            zip_names = zf.namelist()
+        pkg_prefix = f"{PLUGIN_SUBDIR}/simsuite/"
+        missing: list[str] = []
+        if vendor_included and (vendor_src / "lib").is_dir():
+            for pydir in sorted((vendor_src / "lib").glob("python3.*")):
+                rel = f"vendor/openems/lib/{pydir.name}/site-packages/openEMS/"
+                if not any(n.startswith(pkg_prefix + rel) and n.endswith(".so")
+                           for n in zip_names):
+                    missing.append(pkg_prefix + rel + "*.so")
+        native_src = SUITE_DIR / "pi" / "native"
+        if (any(native_src.glob("_fast_solver*.so"))
+                and not any(n.startswith(pkg_prefix + "pi/native/_fast_solver")
+                            for n in zip_names)):
+            missing.append(pkg_prefix + "pi/native/_fast_solver*.so")
+        if missing:
+            raise RuntimeError(
+                "zip guard FAILED — required binaries missing from package:\n  "
+                + "\n  ".join(missing))
+        print("[packager] zip guard: OK (openEMS bindings + native solver present)")
 
         size = output.stat().st_size
         print(f"\n[packager] ✓ Package written  {output}")
