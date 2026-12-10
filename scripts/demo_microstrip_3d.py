@@ -129,23 +129,23 @@ def main(argv=None) -> int:
     #   port 2 edge x=5 (feed 4.6, meas 3.4).
     context = [
         ContextBox('substrate', (-7, 13, -7, 11, 0.0, 0.8),
-                   color=(0.55, 0.72, 0.92), opacity=0.12, wireframe=True),
+                   color=(0.55, 0.72, 0.92), opacity=0.12, wireframe=False),
         ContextBox('ground', (-5, 11, -5, 9, -0.015, 0.015),
-                   color=(0.35, 0.35, 0.40), opacity=1.0, wireframe=True),
+                   color=(0.35, 0.35, 0.40), opacity=1.0, wireframe=False),
         ContextBox('trace_ext_left', (-7, 1, 1.6, 2.4, 0.785, 0.815),
-                   color=(0.55, 0.38, 0.14), opacity=1.0, wireframe=True),
+                   color=(0.55, 0.38, 0.14), opacity=1.0, wireframe=False),
         ContextBox('trace', (1, 5, 1.6, 2.4, 0.785, 0.815),
-                   color=(0.85, 0.55, 0.20), opacity=1.0, wireframe=True),
+                   color=(0.85, 0.55, 0.20), opacity=1.0, wireframe=False),
         ContextBox('trace_ext_right', (5, 13, 1.6, 2.4, 0.785, 0.815),
-                   color=(0.55, 0.38, 0.14), opacity=1.0, wireframe=True),
+                   color=(0.55, 0.38, 0.14), opacity=1.0, wireframe=False),
         ContextBox('port1_meas', (2.585, 2.615, 1.6, 2.4, 0.0, 0.8),
-                   color=(0.85, 0.20, 0.20), opacity=0.85, wireframe=True),
+                   color=(0.85, 0.20, 0.20), opacity=0.85, wireframe=False),
         ContextBox('port2_meas', (3.385, 3.415, 1.6, 2.4, 0.0, 0.8),
-                   color=(0.85, 0.20, 0.20), opacity=0.85, wireframe=True),
+                   color=(0.85, 0.20, 0.20), opacity=0.85, wireframe=False),
         ContextBox('port1_feed', (1.385, 1.415, 1.6, 2.4, 0.0, 0.8),
-                   color=(0.95, 0.65, 0.10), opacity=0.6, wireframe=True),
+                   color=(0.95, 0.65, 0.10), opacity=0.6, wireframe=False),
         ContextBox('port2_feed', (4.585, 4.615, 1.6, 2.4, 0.0, 0.8),
-                   color=(0.95, 0.65, 0.10), opacity=0.6, wireframe=True),
+                   color=(0.95, 0.65, 0.10), opacity=0.6, wireframe=False),
     ]
 
     e_fd, e_peak = load_peak_snapshot(SIM / 'Efield.h5', stride=4)
@@ -171,15 +171,17 @@ def main(argv=None) -> int:
     h_max = float(h_fd.magnitude.max())
     # mask the 2 outermost mesh layers (PML residual) so isosurfaces close
     # inside the domain instead of being clipped at the box walls
+    # zoom 1.15 (was 1.7): keeps the full substrate + context in frame —
+    # 1.7 clipped the model at the canvas edges (README figure review)
     p1 = render_isosurfaces(
-        e_fd, OUT / 'fig5_em3d_efield_iso.png', context=context, zoom=1.7,
+        e_fd, OUT / 'fig5_em3d_efield_iso.png', context=context, zoom=1.15,
         boundary_mask_cells=2,
         levels=(0.10 * e_max, 0.28 * e_max),
         title=f'Microstrip  |E| isosurfaces  (t = {e_fd.time_s * 1e9:.2f} ns)',
         unit='V/m',
     )
     p2 = render_isosurfaces(
-        h_fd, OUT / 'fig6_em3d_hfield_iso.png', context=context, zoom=1.7,
+        h_fd, OUT / 'fig6_em3d_hfield_iso.png', context=context, zoom=1.15,
         boundary_mask_cells=2,
         levels=(0.10 * h_max, 0.28 * h_max),
         camera_azimuth=-40.0, camera_elevation=28.0,

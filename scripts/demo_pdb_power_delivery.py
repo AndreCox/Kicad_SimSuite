@@ -620,7 +620,9 @@ def fig_current_density(results, mesh, outdir: Path, layer_names=None):
     fig.suptitle('Vout current distribution', fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     out = outdir / 'fig13_pdb_current_density.png'
-    fig.savefig(out, dpi=150)
+    # bbox_inches='tight': the x-axis labels clipped at the bottom edge
+    # (README figure review)
+    fig.savefig(out, dpi=150, bbox_inches='tight')
     plt.close(fig)
     return out
 

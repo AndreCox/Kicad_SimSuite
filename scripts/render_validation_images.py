@@ -169,10 +169,13 @@ def fig1_bar(outdir):
             label='Analytic 1-D over contact span (9 mm)')
     ax.set_xlabel('x [mm]')
     ax.set_ylabel('V [V]')
-    ax.set_title('1D bar centerline: simulation vs analytic\n'
-                 f'I_sim={r.i_total:.1f} A | nominal analytic={I_nom:.1f} A '
-                 f'({r.i_total / I_nom:.3f}) | eff-geometry analytic='
-                 f'{I_eff:.1f} A ({r.i_total / I_eff:.3f})')
+    ax.set_title('1D bar centerline: simulation vs analytic', fontsize=11)
+    # metrics line as a small suptitle: the long 2-line title overflowed the
+    # 7" figure and clipped at both edges (README figure review)
+    fig2.suptitle(f'I_sim={r.i_total:.1f} A | nominal analytic={I_nom:.1f} A '
+                  f'({r.i_total / I_nom:.3f}) | eff-geometry analytic='
+                  f'{I_eff:.1f} A ({r.i_total / I_eff:.3f})',
+                  fontsize=7.5, y=0.995)
     ax.legend()
     ax.grid(alpha=0.3)
 
@@ -183,8 +186,9 @@ def fig1_bar(outdir):
     f1 = os.path.join(outdir, 'fig1_bar_irdrop.png')
     fig.savefig(f1, dpi=150)
     plt.close(fig)
+    fig2.tight_layout(rect=(0, 0, 1, 0.92))
     f2 = os.path.join(outdir, 'fig1_bar_profile.png')
-    fig2.savefig(f2, dpi=150)
+    fig2.savefig(f2, dpi=150, bbox_inches='tight')
     plt.close(fig2)
 
     _summary('1D bar', [

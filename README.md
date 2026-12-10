@@ -148,7 +148,7 @@ simsuite/
 ├── plugin.py                  # KiCad plugin entry point
 └── __main__.py                # standalone launcher
 
-vendor/openems/                # bundled openEMS bindings (CPython 3.11)
+vendor/openems/                # bundled openEMS bindings (CPython 3.11 + 3.14)
 scripts/                       # build, verification, rendering, packaging
 ```
 
@@ -234,7 +234,7 @@ targeted handling.
 ## Tests
 
 ```bash
-uv run python -m pytest tests/ -m "not slow" -v   # 188 tests
+uv run python -m pytest tests/ -m "not slow" -v   # 232 tests
 uv run python -m pytest tests/ -v                 # includes slow FDTD e2e runs
 uv run python scripts/verify_solver.py            # analytic verification
 uv run python scripts/render_validation_images.py # regenerate figures
