@@ -602,11 +602,29 @@ magnitude design estimate. Audit-level provenance: §16 source 16. Replace
 with datasheet values for a real sensor design.
 
 **Z0 study data file updated:** `/tmp/z0_mesh_results.json` now records all
-five runs (0.2/0.15 mm clean; 0.1 mm PML_8 truncated at 81k AND 250k caps;
-0.1 mm PML_16 clean) with probe-window, |S21|max and iteration diagnostics;
-truncated entries are explicitly flagged unusable. Root-cause reading stays
-open per §16 finding 2 (two hypotheses, not separated by the experiments
-run).
+seven runs (0.2/0.15 mm clean; 0.1 mm PML_8 truncated at 81k AND 250k caps;
+0.1 mm PML_10/12/16 clean) with probe-window, |S21|max and iteration
+diagnostics; truncated entries are explicitly flagged unusable.
+
+**PML root-cause discrimination experiment (§16 finding 2) — the two
+hypotheses are structurally inseparable in this stackup; both stay recorded.**
+Two more 0.1 mm runs (PML_10, PML_12; cap 250k) were executed to separate
+"thin 0.8 mm x/y PML absorbs poorly" from "active-z-PML late-time
+instability". Result: both terminated cleanly (5.50 ns, no truncation;
+Z_dc 61.33 / 61.29 Ω — three independent clean 0.1 mm runs now agree to
+< 0.05 Ω), and BOTH demoted the z faces to PEC. The demotion at PML_10 is
+the informative surprise: active z-PML at 0.1 mm requires a budget ≤ 9
+cells, which pins the x/y PML to ≤ 0.9 mm physical — i.e. in this 1.0 mm
+air-gap stackup, "active z-PML" and "thin x/y PML" cannot be varied
+independently at any resolution (thick x/y PML always forces a budget
+exceeding the z air-cell count). The study's correlation is now exact:
+every PEC-z run terminated cleanly regardless of x/y PML thickness
+(1.0–1.6 mm); the only active-z-PML runs (0.1 mm PML_8, both caps)
+plateaued. Which mechanism dominates stays open — the practical rule
+stands: keep the PML budget at or below the mesh-line count per direction
+(or accept PEC-z with the bridge's warning surfaced), and the demo-line
+Z0 verdict (§16) is unaffected: quote closed-form Z0, use FDTD for fields
+and timing.
 
 ## Sources
 
