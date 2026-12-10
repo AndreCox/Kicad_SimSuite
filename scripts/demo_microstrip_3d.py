@@ -64,7 +64,12 @@ def main(argv=None) -> int:
                               # decay tail does NOT shrink with finer
                               # meshes — refining below ~0.15 mm needs a
                               # larger cap (the bridge warns on truncation)
-        boundary_pml_cells=8,
+        boundary_pml_cells=8,  # 8 cells is fine at 0.2-0.15 mm; refining
+                               # below ~0.15 mm needs >=16 (or keep the
+                               # PML budget <= the mesh-line count per
+                               # direction) — audit §16/§17: 0.1 mm cells
+                               # with an 8-cell PML demoted the z faces to
+                               # PEC and plateaued, PML_16 converged cleanly
         dump_fields=True,
         dump_file_type='hdf5',
         dump_over_sampling=8,      # 8 snapshots per excitation period

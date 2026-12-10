@@ -806,6 +806,83 @@ division between branches is not modelled) — the same simplification as
 §18's overlay physics; adequate for field-shape and order-of-magnitude
 mutual estimates, not for branch-current-accurate sensor calibration.
 
+## 22. Loop iteration #8 addendum (2026-12-10) — FEXT polarity re-verification, scope limits, magnitude factor
+
+Independent re-check of the §17 FEXT polarity verdict against the
+primary sources, two scope refinements found by a fresh 540-point grid,
+and the demo-script PML guidance (queue item 2).
+
+**Primary-source verification (citations corrected).** The Simonovich
+whitepaper full text was fetched (lamsimenterprises.com, Issue 01,
+2022-06-13; blog post 2022-08-14, originally Signal Integrity Journal
+2022-08-09 — the code's reference date "2022-05-12" matched none of
+these and is corrected in `crosstalk.py` + source 17). Eq. 11 reads
+Vf = [√Dkeff/(2·RT·c)]·(Cm/Co − Lm/Lo)·VaFE — the printed form omits
+Len (dimensionally incomplete; Len appears in its own variable list);
+the implemented `Vf = (Va/2)(Ke−Km)·TD/TR` is exactly this with the
+length folded into TD = Len·√Dkeff/c and Ke = Cm/Co, Km = Lm/Lo. The
+polarity statement is verbatim as quoted in §17 ("the negative going
+FEXT pulse is the derivative of the aggressor's rising edge at TD. The
+opposite is true on the falling edge"); figs. 5/6 are the microstrip
+case (FEXT negative, growing sub-linearly with length as it couples
+back onto the aggressor risetime); stripline "significantly reduce[s],
+or eliminate[s] FEXT".
+
+**Two-mode sign cross-check (new, independent of the §17 literature
+check).** Rigorous weak-coupling even/odd arrival simulation,
+V2(t) = (Va/4)[ramp(t−TD_e) − ramp(t−TD_o)], matched terminations:
+microstrip odd mode is faster on every geometry tested (εeff_o <
+εeff_e; dTD = −18 to −45 ps over 6 cases incl. tight coupling) →
+negative FEXT plateau, matching the code's Km > Ke → fext_v < 0 sign
+convention. Sign agreement holds for all weak-to-moderate coupled
+geometries.
+
+**Scope limit found — strong coupling flips the Ke normalisation.**
+Fresh 540-point H-J grid (er 2.2–12 × u 0.2–8 × g 0.25–4 × t/h 0–0.15;
+grid scripts under ~/.hermes/cache/scratch): Km > Ke holds in every
+g ≥ 1.0 cell tested at every er, but breaks at tight spacing (g ≤ 0.5)
+with narrow traces (u ≤ 2), ke up to 0.63. At the extreme corner
+(er ≈ 2.2, g ≤ 0.5) the implemented Ke = Cc/Cg gives Ke−Km > 0
+(positive FEXT) while the two-mode delay picture stays negative — the
+normalisation residual Cc²/(Cg(Cg+Cc)) outweighs the inhomogeneity
+term. That corner is outside the weak-coupling framework anyway;
+`analyze_coupled_microstrip` now appends a 'strong coupling' validity
+note at max(Ke,Km) > 0.25 instead of reporting an unqualified sign.
+Docstring claims scoped accordingly: the stripline-vanishing statement
+is exact for Ke' = Cc/(Cg+Cc); the implemented Ke = Cc/Cg leaves a
+second-order positive residual — documented, not changed, because
+Ke = Cc/Cg is the normalisation consistent with the first-principles
+Kb = (Ke+Km)/4 derivation and the eq. 3 Va reference. 3 new tests pin
+the scoped grid claim, the flag, and the Ke-vs-Ke' sign robustness.
+
+**Magnitude factor quantified.** Code |Vf| = 1.49–1.99× the rigorous
+two-mode plateau (Va/4)|dTD|/TR across four demo-scale geometries
+(W 0.15–0.3, S 0.2–0.45, H 0.2–0.8, er 4.3–4.5). Decomposition:
+×2 reference-amplitude convention (Simonovich eqs. 10/11 refer to
+VaFE, the far-end aggressor ≈ Va/2 for matched terminations; the code
+refers to Va — consistent with its Kb = Vb/Va, eq. 3) × ~1.12
+Ke-vs-Ke' normalisation × ~1.01 (Ke'−Km) vs (dTD/TD) identification.
+Simonovich is explicit that "the only practical way to calculate Kf is
+to model and simulate" — absolute FEXT dB remains an engineering
+estimate (docstring caveat kept, now quantified); the openEMS 4-port
+cross-check (§12 follow-up) remains the tightening path.
+
+**Fresh Kb anchors (demo geometry W=0.25 S=0.35 H=0.8 er=4.3).**
+Whitepaper eq. 8 (Young) with Zterm = √(Zev·Zodd) per eq. 2:
+Kb = 0.0539 vs code 0.0553 (2.6 %) vs Simonovich field-solver 0.055
+(0.6 %, §12). Eq. 2 geometric-mean Zo = 103.49 Ω vs H-J single-line
+103.77 Ω (0.3 %). All three anchors consistent.
+
+**Demo PML guidance (queue item 2).** `demo_microstrip_3d.py` config
+comment now carries the §16/§17 rule: refining below ~0.15 mm needs
+boundary_pml_cells ≥ 16 (or PML budget ≤ mesh-line count per direction)
+— 0.1 mm + 8-cell PML demoted the z faces to PEC and plateaued,
+PML_16 converged cleanly.
+
+**State.** Suite at d515ae2 + this change: **337 passed**, 1 skipped,
+2 deselected (-m "not slow", repo .venv); scoped ruff clean (uvx);
+wx smoke not re-run (no UI/runtime-plugin change this iteration).
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
@@ -859,3 +936,10 @@ mutual estimates, not for branch-current-accurate sensor calibration.
     156 mV at 0.5 T); FW Bell GH-series GaAs Hall elements (5 mA nominal
     control current); Hall-device reviews (practical sensitivity
     ~100 V/(A·T)).
+17. E. Simonovich, *Coupled Transmission Lines and Crosstalk*, LAMSIM
+    Enterprises whitepaper, Issue 01, 2022-06-13 (blog 2022-08-14;
+    originally Signal Integrity Journal 2022-08-09; PDF at
+    lamsimenterprises.com) — eqs. 1–11: Zdiff/Zo (eqs. 1–2), Kb
+    (eqs. 7–9, from Bogatin/Young), Lsat (eq. 4), Vb (eq. 6), Kf/Vf
+    (eqs. 10–11); FEXT polarity statement + figs. 5/6 (microstrip),
+    stripline elimination statement (§22).

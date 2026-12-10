@@ -12,7 +12,11 @@ property derived in simsuite/si/crosstalk.py:
 - NEXT saturation length and linearity follow Simonovich eqs. 4/6
   (Lsat = TR·c/(2√Dkeff), Vb = Kb·Va·min(1, L/Lsat)).
 - Kb magnitudes agree with Simonovich's field-solver examples
-  (0.055 microstrip / 0.065 stripline for close pairs).
+  (0.055 microstrip / 0.065 stripline for close pairs) and with the
+  whitepaper eq. 8 (Young) mode-impedance form (audit §22).
+- FEXT scope/normalisation regressions (audit §22): Km > Ke scoped to
+  the weak-to-moderate coupling grid, strong-coupling validity flag,
+  Ke-vs-Ke' sign robustness.
 - Audit regressions (docs/accuracy-audit.md §5): Z0 must NOT depend on
   neighbour spacing and must stay positive at large spacing.
 """
@@ -148,6 +152,39 @@ class TestNextFextPhysics(unittest.TestCase):
         self.assertGreater(r.km, r.ke)
         self.assertLess(r.fext_v, 0.0)
 
+    def test_km_gt_ke_scoped_grid(self):
+        """Km > Ke (negative FEXT) holds across er for g >= 1 — the
+        weak-to-moderate coupling regime where the Kb/Kf framework is
+        valid (audit §22: 540-point grid, violations only at g <= 0.5
+        with u <= 2)."""
+        for er in (2.2, 4.5, 10.5):
+            for u in (0.2, 1.0, 4.0):
+                for g in (1.0, 2.0, 4.0):
+                    w = 0.2
+                    h = w / u
+                    r = self.an.analyze_coupled_microstrip(
+                        w, g * w, h, 50.0, er=er, thickness_mm=0.05 * h,
+                        risetime_ns=0.35)
+                    self.assertGreater(r.km, r.ke,
+                                       f'er={er} u={u} g={g}')
+                    self.assertLess(r.fext_v, 0.0)
+
+    def test_fext_sign_robust_to_normalisation(self):
+        """(Ke-Km) and (Ke'-Km), Ke' = Ke/(1+Ke) = Cc/(Cg+Cc), share
+        the sign across the grid — the polarity claim does not depend
+        on the second-order normalisation choice; the Ke-vs-Ke'
+        residual is positive and small (audit §22)."""
+        for (w, s, h, er) in ((0.25, 0.35, 0.8, 4.3), (0.3, 0.3, 0.8, 4.5),
+                              (0.2, 0.2, 0.2, 4.3), (0.15, 0.45, 0.2, 4.3)):
+            r = self.an.analyze_coupled_microstrip(w, s, h, 100.0, er=er,
+                                                   thickness_mm=0.035,
+                                                   risetime_ns=0.35)
+            kp = r.ke / (1.0 + r.ke)
+            self.assertLess(r.ke - r.km, 0.0)       # negative FEXT
+            self.assertLess(kp - r.km, 0.0)         # same sign, Ke' form
+            self.assertGreater(r.ke - kp, 0.0)      # residual > 0
+            self.assertLess(r.ke - kp, 0.02)        # ... and second order
+
     def test_fext_proportional_to_risetime_inverse_and_length(self):
         a = self.an.analyze_coupled_microstrip(0.3, 0.3, 0.8, 100.0,
                                                risetime_ns=0.1)
@@ -189,6 +226,15 @@ class TestValidityAndDegenerate(unittest.TestCase):
     def test_out_of_range_u_flagged(self):
         r = self.an.analyze_coupled_microstrip(0.005, 0.3, 0.8, 10.0)
         self.assertIn('outside', r.validity)
+
+    def test_strong_coupling_flagged(self):
+        """Low-er tight pair: the Ke = Cc/Cg normalisation flips
+        Ke-Km positive while the two-mode delay picture stays negative
+        (audit §22) — outside the weak-coupling framework, so the code
+        must flag instead of reporting an unqualified sign."""
+        r = self.an.analyze_coupled_microstrip(0.2, 0.05, 1.0, 50.0,
+                                               er=2.2, risetime_ns=0.35)
+        self.assertIn('strong coupling', r.validity)
 
     def test_invalid_dimensions_rejected(self):
         with self.assertRaises(ValueError):

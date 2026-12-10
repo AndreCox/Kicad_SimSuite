@@ -5,8 +5,8 @@ Model
 Quasi-TEM coupled-microstrip impedances from the Hammerstad-Jensen (H-J)
 closed-form equations, combined with the NEXT/FEXT saturation framework
 of Simonovich ("Coupled Transmission Lines and Crosstalk", LAMSIM
-Enterprises, 2022-05-12) and Bogatin ("Signal Integrity Simplified",
-ch. 15):
+whitepaper Issue 01, 2022-06-13) and Bogatin ("Signal Integrity
+Simplified", ch. 15):
 
     NEXT (backward crosstalk, matched terminations):
         Vb = Kb * Va * min(1, L/Lsat)          Kb = (Ke + Km)/4
@@ -37,15 +37,23 @@ backward waves launched within z < v*TR/2 all arrive at the near end
 while the edge is still rising (this is exactly Simonovich's saturation
 condition TD = TR/2, hence Lsat = v*TR/2); integrating over that window
 gives Vb_sat = (Va/4)*(Ke+Km).  The forward contributions from every z
-arrive simultaneously at TD and *subtract* (Ke-Km), which vanishes for
-homogeneous dielectric (stripline) and is negative for microstrip
-(Km > Ke) — consistent with the negative-going FEXT pulse of a rising
-aggressor edge.
+arrive simultaneously at TD and *subtract* (Ke-Km), which vanishes at
+first order for homogeneous dielectric (stripline — exactly under the
+Ke' = Cc/(Cg+Cc) normalisation; the implemented Ke = Cc/Cg leaves a
+second-order positive residual Cc^2/(Cg*(Cg+Cc))) and is negative for
+microstrip (Km > Ke) — consistent with the negative-going FEXT pulse of
+a rising aggressor edge (Simonovich figs. 5/6).  A rigorous two-mode
+(even/odd arrival) ramp simulation confirms the sign for every
+weak-to-moderate coupled geometry (audit §22); at low er and strong
+coupling the Ke normalisation can flip the sign while the mode-delay
+picture stays negative, so such geometries are flagged in `validity`.
 
 References
 ----------
 [1] E. Simonovich, "Coupled Transmission Lines and Crosstalk",
-    blog.lamsimenterprises.com, 2022-05-12 (Lsat/Kb framework, eqs. 4/6).
+    LAMSIM whitepaper Issue 01, 2022-06-13 (blog 2022-08-14; originally
+    Signal Integrity Journal 2022-08-09) — Lsat/Kb/Kf framework,
+    eqs. 3-11; eq. 11 is the FEXT form below with Len folded into TD.
 [2] KiCad `transline_calculations/coupled_microstrip.cpp` — static
     (no soldermask) Hammerstad-Jensen coupled-microstrip equations:
     thickness correction, even/odd filling factors, Z0e/Z0o chains.
@@ -69,8 +77,13 @@ Validity / accuracy
   is omitted (error << 1% for t/h <= 0.2).
 - The NEXT/FEXT amplitudes are engineering estimates: the Kb/Kf
   derivation assumes weak coupling and superposition of injected
-  waves.  Validate with a 2D field solver or a 4-port FDTD run before
-  quoting absolute dB values for critical designs.
+  waves.  Cross-check against the rigorous two-mode plateau
+  (Va/4)*|dTD|/TR puts |Vf| within a factor ~1.5-2 — dominated by the
+  Va vs VaFE reference convention (Simonovich eqs. 10/11 refer to the
+  far-end aggressor, ~Va/2 for matched terminations) and the Ke vs Ke'
+  normalisation; the sign is robust across the H-J grid (audit §22).
+  Validate with a 2D field solver or a 4-port FDTD run before quoting
+  absolute dB values for critical designs.
 """
 
 from __future__ import annotations
@@ -314,6 +327,7 @@ class CrosstalkAnalyzer:
             u_t, g, er, z0_single, er_eff_single)
         ke, km, _ = self._coupling_coefficients(z0e, z0o, er_eff_e, er_eff_o)
         neg_coupling = ke < 0.0 or km < 0.0
+        strong_coupling = max(ke, km) > 0.25
         ke = max(ke, 0.0)
         km = max(km, 0.0)
         kb = 0.25 * (ke + km)
@@ -334,6 +348,10 @@ class CrosstalkAnalyzer:
         if neg_coupling:
             notes.append('negative mode-decomposition coupling — '
                          'geometry outside H-J validity')
+        if strong_coupling:
+            notes.append(f'strong coupling (Ke={ke:.2f}, Km={km:.2f}) — '
+                         'weak-coupling Kb/Kf framework strained, '
+                         'FEXT sign/magnitude unreliable')
         if not (0.1 <= u <= 10.0):
             notes.append(f'u={u:.3f} outside H-J range 0.1..10')
         if g <= 0.01:
