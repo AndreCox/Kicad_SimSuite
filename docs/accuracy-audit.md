@@ -455,6 +455,29 @@ product with the standard thin-plate Hall-effect relation:
   stated in the UI log.
 - Suite: 303 passed, 1 skipped under `-m "not slow"` (294 + 9).
 
+## 15. README numeric-claim spot-check (2026-12-10) — fig18 IR-drop polarity
+
+The earlier vision review flagged fig18 ("maximum drop at the periphery")
+as suspicious. Numeric reproduction (PDB Vout rail, 0.5 mm cells,
+`demo_pdb_power_delivery`, all 6 copper layers) resolves it:
+
+- **Polarity correct.** Max drop on the dominant plane (In3.Cu, layer 3)
+  is 1.545 mV at (170.4, 101.2) mm — the top-edge load cluster, the
+  electrically farthest point from the source (155.7, 67.5). Drop
+  accumulates along the source→load current path, so "periphery" is
+  where the loads are, not a rendering inversion.
+- **README claim verified.** "Worst case across layers: 1.93 mV on
+  Vout" reproduces as 1.948 mV on layer 0 (top copper) at (155.0,
+  78.4) — the 0.75 A load ~11 mm above the source. Agreement within 1 %.
+- **Colour range is honest but compressed.** The source BC fixes one
+  node on layer 0; the inner planes feed through vias (424 coupled),
+  so layer-3 drop spans [0.794, 1.545] mV while the figure uses
+  vmin=0 (zero = nominal 24 V). The lower half of the colormap is
+  unused — a readability cost, not an accuracy one; kept as-is because
+  the colourbar states the scale explicitly.
+- Load pads reading NaN on the dominant layer are expected: pads sit on
+  top copper, current enters the planes through via coupling.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
