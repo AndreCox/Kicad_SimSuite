@@ -157,6 +157,10 @@ class SIPanel(wx.Panel):
             self._log.AppendText('Select at least one net.\n')
             return
         self._log.AppendText('\n=== Analytical Crosstalk Analysis ===\n')
+        self._log.AppendText(
+            '(order-of-magnitude estimate — empirical coefficients, not '
+            'field-solver accuracy; see docs/accuracy-audit.md)\n'
+        )
         stackup = build_stackup(self._board) if self._board else None
         sub_h = stackup.layers[0].thickness_mm if stackup and stackup.layers else 0.8
         width = 0.3

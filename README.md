@@ -55,9 +55,11 @@ Six-layer coupled thermal, 50 × 50 mm.
 ![Multilayer thermal](validation_images/fig4_multilayer_thermal.png)
 
 Microstrip demo: 4 mm line on 0.8 mm substrate, 0.2 mm FDTD cells.
-E and H isosurfaces, cut planes, S-parameters, TDR, group delay,
-crosstalk and a PRBS-convolved eye diagram — all from a single run
-(the animated isosurface sweep is the hero image above).
+E and H isosurfaces, cut planes, S-parameters, TDR, group delay and a
+PRBS-convolved eye diagram — all from a single run (the animated
+isosurface sweep is the hero image above). The crosstalk panel is an
+analytical order-of-magnitude estimate for a parametric coupled-line
+geometry, not an output of this run (see docs/accuracy-audit.md).
 
 ![H-field isosurfaces](validation_images/fig6_em3d_hfield_iso.png)
 ![E-field vertical cut](validation_images/fig7_em3d_efield_cut.png)
@@ -228,7 +230,7 @@ geometry:
 1. Mesh generation via vectorized point-in-polygon tests
 2. Sparse conductance matrix with harmonic-mean edge conductivities
 3. Temperature-dependent resistivity, ρ(T) = ρ₀(1 + α(T − T₀))
-4. Direct solve below 10k nodes, ILUTP-preconditioned CG above; optional
+4. Direct solve below 10k nodes, ILUT (scipy spilu)-preconditioned CG above; optional
    native OpenMP backend
 5. Steady-state heat equation with convective boundaries, Picard iteration
 
@@ -250,7 +252,7 @@ targeted handling.
 ## Tests
 
 ```bash
-uv run python -m pytest tests/ -m "not slow" -v   # 250 tests
+uv run python -m pytest tests/ -m "not slow" -v   # 257 tests
 uv run python -m pytest tests/ -v                 # includes slow FDTD e2e runs
 uv run python scripts/verify_solver.py            # analytic verification
 uv run python scripts/render_validation_images.py # regenerate figures

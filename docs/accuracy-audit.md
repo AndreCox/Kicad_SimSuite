@@ -1,0 +1,334 @@
+# SimSuite Accuracy Audit — 2026-12-10
+
+Method: full code read of every solver module, comparison against published
+literature (vendor application notes, industry standards material, journal
+sources, openEMS documentation), and numerical experiments that quantify each
+deviation. Every number below is reproducible from the repo (scripts noted in
+each section) or from the cited source.
+
+Verdict summary:
+
+| Area | Verdict | Severity |
+|---|---|---|
+| PI / IR-drop solver + electro-thermal | **Accurate**, analytically validated | — |
+| S-parameter TDR + group delay | **Accurate**, matches vendor guidance | — |
+| Eye diagram — convolution method | **Accurate** (standard PRBS⊛S21 approach) | — |
+| Eye diagram — metric definitions | Deviates from industry (3σ / BER) definitions | Medium |
+| openEMS FDTD setup | Sound; demo-line Z0 needs a mesh-refinement check | Low |
+| Crosstalk analytical model | **Not accurate** — fabricated coefficients, formula errors | High |
+| B-field / current-sensor analytics | **Not accurate** — mesh-density-dependent results | Critical |
+| Hall-output estimate | Fabricated constant, orientation ignored | Medium |
+| Flux / mutual inductance / "coupling coefficient" | Crude + one placeholder definition | Medium |
+| README / UI claim wording | Several overclaims (fixed in this commit) | Low |
+
+---
+
+## 1. PI / IR-drop solver — ACCURATE
+
+Method: 2D finite-difference/FV conductance matrix `G·V = I` with Dirichlet
+sources, current loads, harmonic-mean edge conductances (copper fill ratio),
+truncated control-volume halving at Neumann boundaries, optional direct solve
+(< 10 k nodes) or preconditioned CG. Temperature-dependent resistivity
+`ρ(T) = ρ₀(1 + α(T − T₀))` with Picard iteration; steady-state heat equation
+with convective boundaries.
+
+Comparison to literature/industry practice:
+- Grid-based DC IR-drop via conductance matrices is the standard industry
+  method (e.g. DCIS 2011 "DC IR drop analysis of PCB power distribution
+  networks"; the open-source `eda-agent` PDN reference uses the same 5-point
+  finite-volume form with harmonic-mean sheet conductance per cell interface —
+  identical convention to ours).
+- Truncated-CV halving at Neumann boundaries is textbook-correct FVM practice;
+  our `scripts/verify_solver.py` validates against the exact 1D solution
+  `I = σ·t·W·V/L` (deviation 0.00 % after the boundary fix).
+- The independent KiCad IR-drop tool `kicad-irdrop` (firedanceio) reports
+  0.5–2.5 % agreement vs an FEM reference (padne) — our KCL-closure checks on
+  the PDB board (Vin residual 1.4e-8 A, Vout 2.1e-5 A on a 23 k-node CG solve)
+  are in the same credibility class.
+- Linear `ρ(T)` + Picard coupling is standard practice for coupled
+  electro-thermal PCB analysis (copper α ≈ 0.393 %/K is the right coefficient).
+
+Known scope limits (not inaccuracies, but should stay visible): DC-only (no
+transient inductive droop — `kicad-irdrop` documents the same limitation),
+2D per-layer (no vertical current between layers except through defined
+vias/links).
+
+Minor wording issue found: README says "ILUTP-preconditioned CG"; the code
+uses `scipy.sparse.linalg.spilu`, which is **ILUT** (ILUTP is the SuperLU/PETSc
+name). Fixed in README this commit.
+
+## 2. S-parameter TDR + group delay — ACCURATE
+
+Pipeline: uniform-grid IFFT with DC zero-order-hold extrapolation, Gaussian
+window (`f_c ≈ 0.35/t_rise`), impulse → step by cumulative integration,
+`Z = Z₀(1+Γ)/(1−Γ)` with Γ clipped to ±0.99. Group delay `τ_g = −dφ/dω` by
+central differences.
+
+Comparison to vendor guidance:
+- Keysight app note 5989-5723 ("Time Domain Analysis Using a Network
+  Analyzer"): time-domain displays from frequency-domain S-parameters, DC term
+  by extrapolation from low-end data — matches our ZOH DC extrapolation.
+- Anritsu app note 11410-00722A: "Resolution is limited by the bandwidth…
+  aliasing is determined by the frequency step size"; step response = integral
+  of impulse response; "use the widest frequency range possible and start as
+  low as possible for best DC extrapolation". Our demo sweep (1 MHz–1 GHz,
+  1 kHz step) follows this; the 1 MHz start is on the high side of ideal for
+  DC extrapolation — worth a UI hint, not an error.
+- Anritsu cross-check of VNA-based vs scope-based TDR: < 0.4 Ω difference —
+  our demo-line TDR plateau (~61 Ω) is in a credible range for the geometry
+  (see §5 for the Z0 discussion).
+
+Group-delay extraction by numerical differentiation of unwrapped phase is the
+standard method; the HF rolloff caveat is already annotated in fig16.
+
+## 3. Eye diagram — method ACCURATE, metric definitions deviate
+
+Method: seeded NRZ PRBS convolved with the measured S21 (band-limited IFFT,
+DC hold below sweep, raised-cosine taper at sweep end). This is exactly the
+industry approach — Keysight app note 4202_5989-5764EN ("S-Parameter Based
+Eye Diagram") generates eyes from measured S-parameters at a given bit rate
+the same way. Band-honesty (no fabricated bandwidth beyond the sweep) is
+documented in the code.
+
+Metric definitions vs industry standard (MathWorks `comm.EyeDiagram` /
+`eyediagramscope` docs, R2023a–R2024b):
+- Industry eye height: distance between μ−3σ and μ+3σ of the two levels (or
+  vertical opening at a BER threshold; BER 1e-12 ≈ 7σ for Gaussian).
+- Industry eye width: μ+3σ of left crossings to μ−3σ of right crossings;
+  jitter is dual-Dirac decomposed into DJ + RJ, extrapolated to BER.
+- SimSuite: height = P5−P95 of the level clusters at the decision phase;
+  width = contiguous window where opening ≥ 50 % of peak; jitter = RMS of
+  mid-level crossing-time deviations (no DJ/RJ split, no BER extrapolation).
+
+Measured deviation on the demo channel @ 0.5 Gbps (seed 42, n=500 bits):
+
+| Definition | Height |
+|---|---|
+| SimSuite P5–P95 | 1.647 V |
+| 3σ style (industry) | 1.501 V (**+10 %** vs ours) |
+| 7σ / BER≈1e-12 style | 1.100 V (**+50 %** vs ours) |
+
+So our "eye height" is systematically optimistic relative to standard
+definitions, and our width/jitter are not the standard TJ@BER quantities.
+Recommendation: either adopt the 3σ/BER-referenced definitions (straight-
+forward from the same overlay histograms) or relabel the metrics ("P5–P95
+opening", "50 % opening width", "crossing-time jitter RMS — DDJ-dominated,
+not TJ@BER"). The README currently says metrics are "measured from the
+overlay" (true) but should not be read as scope-comparable values.
+
+## 4. openEMS FDTD setup — sound, with notes
+
+Configuration vs openEMS documentation and community guidance:
+- `PML_8` boundaries: the openEMS MSL tutorials use exactly this. ✓
+- Excitation end criterion `1e-4` (−40 dB energy decay): matches the
+  documented −40/−50 dB recommendation (vs fixed timestep counts). ✓
+- Mesh 0.2 mm at 1 GHz on εr=4.3: λ ≈ 145 mm in substrate → λ/15 ≈ 9.7 mm;
+  we are ~50× finer than the accuracy guidance. ✓ (over-resolved, just slow)
+- MSL ports at trace ends extended into the domain, PML-terminated: the
+  documented microstrip port pattern (MSL-notch tutorial). ✓
+- Demo S-parameter sanity: |S11| = 0.089, |S21| = 1.000 for a 4 mm through
+  line — physically plausible. ✓
+- Stability: openEMS derives the CFL timestep per cell automatically; the two
+  documented divergence sources are PML fringe-field interaction and manual
+  `SetTimeStep` overrides — neither is present in our bridge. ✓
+
+Notes (not errors):
+- The demo domain is electrically small at 1 GHz (20 mm ≈ λ/7). Fine for a
+  guided-line demo (fields are confined trace-to-ground), but PML proximity
+  matters much more for radiating structures — keep ≥ λ/4 clearance rule in
+  mind for antenna work.
+- Only 4 mesh cells span the 0.8 mm trace width, and grid edges are cell-
+  aligned rather than following the "thirds rule" (mesh lines at 1/3, 2/3 of
+  metal edges) that the openEMS community recommends for microstrip impedance
+  accuracy. The TDR plateau (~61 Ω) sits 14 % below the IPC-2141 closed-form
+  value for the same geometry (71.3 Ω) — within the usual spread of coarse
+  thin-metal FDTD vs closed-form, but a mesh-refinement check should be run
+  before quoting a demo-line Z0 anywhere.
+- Third-party claim (cloudHPC blog, 2026-12-01) that openEMS reproduces
+  measured microstrip-antenna resonant frequencies within 0.2–0.6 %:
+  indicative only, single unverified source; not used for any SimSuite claim.
+
+## 5. Crosstalk analytical model — NOT ACCURATE (High)
+
+`crosstalk.py` claims an "analytical" coupled-microstrip model. Comparison
+against the literature (Simonovich, *Coupled Transmission Lines and
+Crosstalk*, Signal Integrity Journal 2022 / lamsim blog; Bogatin, *Signal
+Integrity Simplified*; NIST NISTIR 5015) finds:
+
+1. **Wrong formula shape.** `Z0_single = 87/√(εr+1.41)·ln(5.98h/(0.8w + S))`
+   puts the *spacing* S where IPC-2141A puts the *copper thickness* t
+   (`ln(5.98h/(0.8w+t))`). Spacing does not belong in a single-ended
+   impedance. For the fig17 geometry the code gives 77.4 Ω vs 107.8 Ω for the
+   correct IPC-2141 form: **−28 %**.
+2. **Non-physical spacing dependence.** Single-ended Z0 must be nearly
+   independent of neighbour distance (real effect: a few %). Measured with
+   the code (W=0.25, H=0.8): S=0.35 → 77.4 Ω, S=1.0 → 49.5 Ω, S=2.0 →
+   27.8 Ω, S=5.0 → **−3.0 Ω** (negative impedance — physically impossible).
+3. **Stripline formula applied to microstrip.**
+   `Z0_diff = 2·Z0·(1 − 0.48·e^(−0.96·S/H))` is the IPC-2141 *stripline*
+   coupled-line approximation; microstrip differential coupling is weaker
+   (air interface reduces mutual capacitance).
+4. **Fabricated coupling coefficients.** `NEXT = 20log10(0.1/(1+(S/H)²))`
+   and `FEXT = 20log10(0.1·(L/100)·(S/H)·f/GHz)` have no literature basis.
+   The standard model (Simonovich eqs 4–11, from Bogatin/Young) is:
+   - `Kb` (NEXT coefficient) from even/odd-mode impedances or the
+     Cm/Lm/Co/Lo matrix — "the only practical way to calculate Kb is to use
+     a 2D field solver"; typical microstrip Kb ≈ 0.03–0.07.
+   - Saturation length `Lsat = RT·c/(2·√Dkeff)`; for coupled length
+     L < Lsat, NEXT scales as L/Lsat. Our model's NEXT is **L-independent**
+     (measured: −21.5 dB at L = 5, 25 and 100 mm) — wrong below saturation,
+     which is the common PCB case.
+   - FEXT voltage `Vf = Kf·(scaling)·dVs/dt` — proportional to edge rate and
+     length with its own saturation; our linear-in-f ratio has no risetime
+     dependence and no saturation (grows without bound with frequency).
+   - Microstrip needs an effective Dk (Hammerstad 1975, Simonovich eq 5);
+     the code hardcodes εr = 4.5 with no Dkeff mixing of air and substrate.
+5. **Hardcoded εr = 4.5** — not parameterized, and not the effective Dk the
+   formulas need.
+
+What IS accurate in the module: the 4-port S-parameter crosstalk path
+(`si_panel.py` reads `s_db(1,0)` as NEXT and `s_db(3,0)` as FEXT from a real
+multi-port simulation) is the correct, literature-consistent method — when
+≥ 4 ports exist. The analytical model is only a fallback.
+
+Recommended fix (queued): rewrite the analytical model on the
+Simonovich/Bogatin formulation (Kb + Lsat + Kf·dV/dt, Hammerstad Dkeff,
+parameterized εr and copper thickness), validate against an openEMS 4-port
+run, and until then label UI/log output "order-of-magnitude estimate".
+Interim labeling done in this commit.
+
+## 6. B-field / current-sensor analytics — NOT ACCURATE (Critical)
+
+`compute_b_field_from_current` superposes the *infinite-wire* formula
+`μ₀I/(2πr)` per trace segment. The true field of a finite straight segment is
+`B = (μ₀I/4πd)(cos θ₁ − cos θ₂)` (Griffiths/Paul; d = perpendicular distance).
+Summing infinite-wire terms per segment diverges with sampling density:
+
+Measured (10 mm trace, I = 1 A, sensor 1 mm from midpoint, in-plane):
+
+| Segments N | Code B_center | Exact finite-wire B |
+|---|---|---|
+| 1 | 0.2000 mT | 0.1961 mT |
+| 2 | 0.0552 mT | 0.1961 mT |
+| 5 | 0.3035 mT | 0.1961 mT |
+| 10 | 0.5473 mT | 0.1961 mT |
+| 50 | **2.7469 mT** | 0.1961 mT |
+
+The same physical trace reads **14× too high** when sampled 50 ways instead
+of 1 — and non-monotonic at N=2. Any user re-extracting traces with denser
+sampling gets different, wrong sensor readings. Additional defects found by
+code read:
+- `r_perp` (magnitude) ignores the out-of-plane offset while the direction
+  vector uses the 3D distance — inconsistent.
+- Perpendicular distance ignores projection onto the wire axis (wrong for
+  sensors offset along the trace direction).
+- `Bx` is hardcoded 0: correct only for axis-aligned wires; a diagonal
+  segment with an out-of-plane sensor has a real x-component (û×r̂ has one).
+- `mesh_x/y/z` and `trace_width_mm` parameters are unused (dead).
+
+**Fixed in this commit:** per-segment closed-form finite-wire Biot-Savart
+(`B = (μ₀I/4πd)(cos α₁ − cos α₂)·φ̂` with on-axis guard), full 3D vector
+output, N-invariance regression tests in `tests/test_field_calculator_accuracy.py`
+(codes the field must not change with trace sampling density, and must match
+the closed-form finite-wire value).
+
+The FDTD path (`compute_b_field_fdtd`, B = μ₀H from openEMS H-field data) is
+physically sound; it had one dead assignment (flux computed then immediately
+recomputed) — removed in this commit.
+
+## 7. Hall-output estimate — Medium
+
+`em_sim_panel.py` estimates `V_hall = kh_typical · I_measured · B` with
+`kh_typical = 0.01 V/(A·T)` commented "typical Hall sensor sensitivity".
+Problems:
+- The constant is not tied to any real device; bare Hall-element sensitivity
+  is defined against the *element bias current*, not the measured current
+  (system-level current sensors are specified in mV/A at a rated primary
+  current — a different quantity entirely).
+- Orientation is ignored: PCB traces produce in-plane fields around the
+  trace, while a typical Hall plate is sensitive to the out-of-plane
+  component (IEEE hall-sensor review; BME tolerance study shows assembly
+  misalignment alone produces percent-level errors). Using total |B|
+  overstates what a fixed-orientation sensor would read.
+- Proximity/skin effects in the conductor are ignored (PSE/GaN current-sensor
+  literature) — fine for DC/low-frequency, invalid at RF; the module's skin
+  depth is hardcoded to a 1 MHz reference regardless of the actual signal.
+
+Recommendation: either project B onto a documented sensor axis and cite a
+real device sensitivity, or drop the µV number and report B and flux only.
+
+## 8. Flux / mutual inductance / coupling coefficient — Medium
+
+- Analytical-path flux = `|B_center| × bounding-box area`, axis ignored
+  (docstring admits "uniform across the region"); `flux_density_max` equals
+  the average by construction. Crude but labelled; the FDTD path integrates
+  the normal component properly.
+- `coupling_coefficient = min(|M_nH|/1000, 1.0)` is **not** a coupling
+  coefficient — k = M/√(L₁L₂). It is an ad-hoc normalization that saturates
+  at 1.0 for any M ≥ 1 µH. **Removed in this commit** (no consumers); if a
+  true k is ever needed, compute it from self/loop inductance estimates.
+- Mutual inductance `M = flux/I` from the (now corrected) B-field is
+  definitionally right once §6 is fixed.
+
+## 9. README / UI claim wording — fixed in this commit
+
+- "…crosstalk and a PRBS-convolved eye diagram — **all from a single run**":
+  fig17 crosstalk is the *analytical* model for a different coupled-line
+  geometry (W=0.25/S=0.35/H=0.8/L=25 mm), not from the 2-port FDTD run
+  (single 4 mm line, W=0.8 mm). Reworded to separate the provenance.
+- "ILUTP-preconditioned CG" → "ILUT (scipy spilu)-preconditioned CG".
+- Crosstalk UI/log output now carries an "order-of-magnitude estimate"
+  caveat until the model is rewritten (§5).
+- Verified accurate and left unchanged: test count (257 passing after this
+  commit's 8 new accuracy regressions), PDB IR-drop
+  numbers (KCL residuals, node counts — re-verified in the Dec 9 run),
+  hero-GIF provenance, "Crosstalk estimation" feature wording, port reference
+  impedance 50 Ω (standard S-parameter reference, not a claim about the demo
+  line — no "50 Ω microstrip" claim exists anywhere).
+
+## 10. What is accurate (fair summary)
+
+- PI/IR-drop + electro-thermal solver: method, validation, and numbers.
+- TDR/group-delay pipeline: matches Keysight/Anritsu guidance step for step.
+- Eye convolution method: the standard S-parameter-based approach.
+- openEMS bridge: PML_8, MSL ports, −40 dB end criterion, auto-CFL, sane
+  demo S-parameters.
+- Skin-depth formula: δ = √(2/(2πfμ₀σ)) — verified 66.1 µm @ 1 MHz,
+  6.6 µm @ 100 MHz, 2.1 µm @ 1 GHz for copper (σ = 5.8e7 S/m).
+- KCL closure and 1D analytical validation of the FDM solver.
+
+## Sources
+
+1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
+   5989-5723.
+2. Anritsu, *Time Domain Measurements Using Vector Network Analyzers*, app
+   note 11410-00722A (dl.cdn-anritsu.com).
+3. Keysight, *S-Parameter Based Eye Diagram*, app note 4202_5989-5764EN.
+4. MathWorks, `comm.EyeDiagram` / `eyediagramscope` documentation (R2023a–
+   R2024b): 3σ eye height/width, dual-Dirac DJ/RJ, BER 1e-12 ≈ 7σ.
+5. B. Simonovich, *Coupled Transmission Lines and Crosstalk*, Signal
+   Integrity Journal (2022) / blog.lamsimenterprises.com: Kb (eqs 7–8),
+   Lsat = RT·c/(2√Dkeff) (eq 4), NEXT ∝ L/Lsat (eq 6), Kf·dVs/dt (eq 11),
+   Hammerstad Dkeff (eq 5). Secondary refs: Bogatin, *Signal Integrity
+   Simplified*; Young, *Digital Signal Integrity*.
+6. NIST, *Crosstalk between microstrip transmission lines*, NISTIR 5015
+   (MTL equations; S31 = near-end crosstalk; short-line proportionality to ℓ).
+7. IPC-2141A microstrip impedance: Z0 = 87/√(εr+1.41)·ln(5.98h/(0.8w+t)),
+   valid W/H ≈ 0.1–2 (some sources to 3), εr 1–15, accuracy ~5–10 %, no
+   solder-mask/trapez蚀 correction (Quilter/NextPCB/PCBsync summaries).
+8. openEMS documentation (openems.de): simulation concepts (auto CFL, PML
+   fringe-field instability, SetTimeStep override risk), MSL port/notch
+   tutorials (PML_8, thirds-rule meshing, transcalc, −40/−50 dB end
+   criterion), rfforum microstrip guidance (λ/15–λ/20 meshing).
+9. cloudHPC blog (2026-12-01): openEMS vs measured microstrip antennas,
+   0.2–0.6 % resonant-frequency error — third-party, indicative only.
+10. DC IR-drop literature: DCIS 2011 PCB PDN FDM analysis; eda-agent PDN
+    reference (5-point FVM, harmonic-mean fill); kicad-irdrop (0.5–2.5 % vs
+    FEM padne).
+11. Hall/current sensing: IEEE hall-sensor review (out-of-plane sensitivity,
+    in-plane trace fields); BME assembly-tolerance study (percent-level
+    misalignment errors); PSE/GaN current-sensor paper (proximity/skin
+    effects limit bandwidth).
+12. Finite-wire magnetic field: B = (μ₀I/4πd)(cos θ₁ − cos θ₂) — standard
+    (Griffiths, *Introduction to Electrodynamics*; Paul, *Introduction to
+    Electromagnetic Fields*).

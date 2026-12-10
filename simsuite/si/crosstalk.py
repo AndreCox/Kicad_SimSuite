@@ -15,6 +15,20 @@ class CrosstalkResult:
 
 
 class CrosstalkAnalyzer:
+    """Order-of-magnitude coupled-microstrip estimates — NOT validated.
+
+    WARNING (docs/accuracy-audit.md §5): the formulas below are empirical
+    approximations with fabricated coefficients, not coupled-line theory:
+    Z0_single varies with neighbour spacing (it should not) and goes
+    negative at large spacing; Z0_diff applies the IPC-2141 *stripline*
+    coupled-line fit to a microstrip stack; NEXT ignores length
+    saturation (Lsat = RT·c/(2·√Dkeff)) and FEXT has no risetime
+    dependence. Use the 4-port S-parameter crosstalk path for anything
+    quantitative, and rewrite this model on the Simonovich/Bogatin
+    Kb/Lsat/Kf formulation (validated against an openEMS 4-port run)
+    before quoting numbers.
+    """
+
     def __init__(self):
         self._results: list[CrosstalkResult] = []
 

@@ -76,7 +76,6 @@ class CurrentSensorResult:
 
     # Mutual inductance
     mutual_inductance_nh: float  # nanohenries
-    coupling_coefficient: float  # dimensionless (0..1 approx)
 
     # Frequency-dependent results (if available)
     frequency_hz: float = 0.0
@@ -152,12 +151,17 @@ def compute_b_field_from_current(
     trace_width_mm: float,
     sensor_region: SensorRegion,
 ) -> CurrentSensorResult:
-    """Analytical B-field around a straight trace using Biot-Savart law.
+    """Analytical B-field around a PCB trace using Biot-Savart.
 
-    This is a fast analytical approximation that doesn't require running
-    FDTD. Useful for initial sensor placement design.
+    Fast analytical approximation that doesn't require running FDTD;
+    useful for initial sensor placement design.
 
-    Uses the infinite-wire approximation for each trace segment.
+    Each trace segment contributes the closed-form finite-straight-wire
+    field  B = (mu0 I / 4 pi d) (cos a1 - cos a2)  — exact for straight
+    segments and exactly additive along a collinear polyline, so the
+    result does not depend on how densely the trace is sampled.  Valid
+    for DC/low frequency (uniform current distribution; no skin or
+    proximity-effect correction — see docs/accuracy-audit.md §6).
 
     Raises:
         ValueError: if ``trace_points`` has fewer than 2 points (a field
@@ -186,61 +190,52 @@ def compute_b_field_from_current(
             continue
         valid_segments += 1
 
-        # Midpoint of segment
-        mx = (x1 + x2) / 2
-        my = (y1 + y2) / 2
-        mz = trace_z_mm
+        # Endpoints and sensor position, in meters (trace at z = trace_z_mm).
+        ax, ay, az = x1 * 1e-3, y1 * 1e-3, trace_z_mm * 1e-3
+        bx2, by2, bz2 = x2 * 1e-3, y2 * 1e-3, az
+        px, py, pz = cx * 1e-3, cy * 1e-3, cz * 1e-3
 
-        # Vector from segment midpoint to sensor center (in meters)
-        rx = (cx - mx) * 1e-3
-        ry = (cy - my) * 1e-3
-        rz = (cz - mz) * 1e-3
+        # Unit vector along the current direction.
+        Lx, Ly, Lz = bx2 - ax, by2 - ay, bz2 - az
+        L = np.sqrt(Lx * Lx + Ly * Ly + Lz * Lz)
+        ux, uy, uz = Lx / L, Ly / L, Lz / L
 
-        # Perpendicular distance from wire to sensor center
-        r_perp = np.hypot(rx, ry)
-        if r_perp < 1e-6:
-            r_perp = 1e-6  # floor at 1 µm to avoid singularity
+        # Endpoint-to-sensor vectors and their lengths.
+        r1x, r1y, r1z = px - ax, py - ay, pz - az
+        r2x, r2y, r2z = px - bx2, py - by2, pz - bz2
+        n1 = np.sqrt(r1x * r1x + r1y * r1y + r1z * r1z)
+        n2 = np.sqrt(r2x * r2x + r2y * r2y + r2z * r2z)
+        if n1 < 1e-12 or n2 < 1e-12:
+            continue  # sensor coincides with an endpoint
 
-        # Infinite wire approximation: B = mu0 * I / (2 * pi * r_perp)
-        # Direction: tangential around the wire (right-hand rule)
-        # For current in +x direction: B circles in y-z plane
-        # Bx = 0, By = -B * (rz / r_perp_3d), Bz = B * (ry / r_perp_3d)
-        # But for a horizontal wire (in xy plane), B is perpendicular to both
-        # the wire direction and the radial vector.
-        #
-        # Simplified: for a wire along x-axis at y=0, z=0:
-        #   B_y = 0
-        #   B_z = mu0*I / (2*pi*r)  (for sensor at y=r, z=0)
-        # For arbitrary wire direction, use cross product:
-        #   B = (mu0*I / 4pi) * (dl × r̂) / r²
-        # With infinite wire: B = mu0*I / (2*pi*r_perp)
-        # Direction: perpendicular to both wire and radial vector
+        # Cosines of the angles between the wire direction and the
+        # endpoint-to-sensor vectors.
+        cos_a1 = (ux * r1x + uy * r1y + uz * r1z) / n1
+        cos_a2 = (ux * r2x + uy * r2y + uz * r2z) / n2
 
-        b_mag = mu0 * current_a / (2 * np.pi * r_perp)
+        # Perpendicular vector from the wire axis to the sensor
+        # (foot-of-perpendicular construction).
+        proj = ux * r1x + uy * r1y + uz * r1z
+        dpx, dpy, dpz = r1x - proj * ux, r1y - proj * uy, r1z - proj * uz
+        d = np.sqrt(dpx * dpx + dpy * dpy + dpz * dpz)
+        if d < 1e-9:
+            # Sensor sits on the wire axis: the true field vanishes outside
+            # the segment span and is singular inside the copper; contribute
+            # nothing rather than a fabricated value.
+            continue
 
-        # Wire direction unit vector
-        seg_ux = dx / seg_len
-        seg_uy = dy / seg_len
-
-        # B direction = wire_dir × radial_dir (normalized)
-        # For wire in xy-plane: B has z-component from cross product
-        # Bx = seg_uy * rz - 0 * ry  (but rz is small for in-plane sensor)
-        # By = 0 * rx - seg_ux * rz
-        # Bz = seg_ux * ry - seg_uy * rx
-        #
-        # Simplified 2D case (wire and sensor both in xy plane, rz=0):
-        # Bz = seg_ux * ry - seg_uy * rx
-        # |Bz| = b_mag (since r_perp = sqrt(rx²+ry²))
-        bz_val = seg_ux * ry - seg_uy * rx
-        # Normalize to get direction, then scale by b_mag
-        bz_dir = bz_val / r_perp if r_perp > 1e-9 else 0.0
-
-        bz_total += b_mag * bz_dir
-
-        # Also compute in-plane B components for 3D accuracy
-        # B is perpendicular to both wire and radial
-        # For wire along x: Bx=0, By=-B*(rz/r), Bz=B*(ry/r)
-        by_total += -b_mag * (rz / np.hypot(r_perp, rz)) if abs(rz) > 1e-9 else 0.0
+        # Closed-form field of a finite straight segment (Biot-Savart):
+        #   B = (mu0 I / 4 pi) (cos a1 - cos a2) (u x d_perp) / d^2
+        # Reduces to mu0 I / (2 pi d) for an infinite wire and is exactly
+        # additive along a collinear polyline — the result does not depend
+        # on how densely the trace centreline is sampled.
+        cross_x = uy * dpz - uz * dpy
+        cross_y = uz * dpx - ux * dpz
+        cross_z = ux * dpy - uy * dpx
+        factor = mu0 * current_a * (cos_a1 - cos_a2) / (4 * np.pi * d * d)
+        bx_total += factor * cross_x
+        by_total += factor * cross_y
+        bz_total += factor * cross_z
 
     if valid_segments == 0:
         logger.warning(
@@ -280,7 +275,6 @@ def compute_b_field_from_current(
         flux_density_avg_mt=flux_density_avg_mt,
         flux_density_max_mt=flux_density_max_mt,
         mutual_inductance_nh=mutual_nh,
-        coupling_coefficient=min(abs(mutual_nh) / 1000, 1.0),
         frequency_hz=freq,
         skin_depth_um=skin_depth_um,
     )
@@ -296,9 +290,9 @@ def b_field_grid_mt(
 ) -> np.ndarray:
     """B-field magnitude (mT) on an XY evaluation grid — visualization helper.
 
-    Same infinite-wire approximation as :func:`compute_b_field_from_current`
-    (single-ended summation, in-plane + out-of-plane components), vectorized
-    over the grid.  Returns shape ``(len(y_grid), len(x_grid))``.
+    Closed-form finite-segment Biot-Savart (same physics as
+    :func:`compute_b_field_from_current`), vectorized over the grid.
+    Returns shape ``(len(y_grid), len(x_grid))``.
     """
     if len(trace_points) < 2:
         return np.zeros((len(y_grid), len(x_grid)))
@@ -306,10 +300,15 @@ def b_field_grid_mt(
     mu0 = 4 * np.pi * 1e-7  # H/m
     X, Y = np.meshgrid(x_grid, y_grid)  # (ny, nx), mm
 
-    by = np.zeros_like(X, dtype=float)
-    bz = np.zeros_like(X, dtype=float)
+    # Sensor position relative to the trace plane, in meters.
+    px = X * 1e-3
+    py = Y * 1e-3
+    pz = np.full_like(px, (z_eval_mm - trace_z_mm) * 1e-3)
 
-    rz = (z_eval_mm - trace_z_mm) * 1e-3  # m
+    Bx = np.zeros_like(px)
+    By = np.zeros_like(px)
+    Bz = np.zeros_like(px)
+
     for i in range(len(trace_points) - 1):
         x1, y1 = trace_points[i]
         x2, y2 = trace_points[i + 1]
@@ -318,22 +317,40 @@ def b_field_grid_mt(
         seg_len = np.hypot(dx, dy)
         if seg_len < 1e-12:
             continue
+        ux, uy = dx / seg_len, dy / seg_len  # wire direction (uz = 0)
 
-        mx = (x1 + x2) / 2
-        my = (y1 + y2) / 2
-        rx = (X - mx) * 1e-3  # m
-        ry = (Y - my) * 1e-3
-        r_perp = np.maximum(np.hypot(rx, ry), 1e-6)  # floor at 1 um
+        # Endpoint-to-sensor vectors (trace plane at z = 0 reference).
+        r1x, r1y, r1z = px - x1 * 1e-3, py - y1 * 1e-3, pz
+        r2x, r2y, r2z = px - x2 * 1e-3, py - y2 * 1e-3, pz
+        n1 = np.sqrt(r1x**2 + r1y**2 + r1z**2)
+        n2 = np.sqrt(r2x**2 + r2y**2 + r2z**2)
 
-        b_mag = mu0 * current_a / (2 * np.pi * r_perp)
-        ux = dx / seg_len
-        uy = dy / seg_len
-        # tangential direction (right-hand rule around the wire)
-        bz += b_mag * ((ux * ry - uy * rx) / r_perp)
-        r3 = np.hypot(r_perp, rz)
-        by += np.where(np.abs(rz) > 1e-9, -b_mag * (rz / r3), 0.0)
+        cos_a1 = np.divide(ux * r1x + uy * r1y, n1,
+                           out=np.zeros_like(n1), where=n1 > 1e-12)
+        cos_a2 = np.divide(ux * r2x + uy * r2y, n2,
+                           out=np.zeros_like(n2), where=n2 > 1e-12)
 
-    return np.sqrt(by ** 2 + bz ** 2) * 1e3  # T -> mT
+        # Perpendicular vector from the wire axis to each grid point.
+        proj = ux * r1x + uy * r1y
+        dpx, dpy, dpz = r1x - proj * ux, r1y - proj * uy, r1z
+        d = np.sqrt(dpx**2 + dpy**2 + dpz**2)
+
+        # u x d_perp with uz = 0:  (uy*dpz, -ux*dpz, ux*dpy - uy*dpx)
+        cross_x = uy * dpz
+        cross_y = -ux * dpz
+        cross_z = ux * dpy - uy * dpx
+
+        factor = np.divide(
+            mu0 * current_a * (cos_a1 - cos_a2),
+            4 * np.pi * np.maximum(d, 1e-9) ** 2,
+            out=np.zeros_like(d),
+            where=d > 1e-9,
+        )
+        Bx += factor * cross_x
+        By += factor * cross_y
+        Bz += factor * cross_z
+
+    return np.sqrt(Bx**2 + By**2 + Bz**2) * 1e3  # T -> mT
 
 
 def compute_b_field_fdtd(
@@ -390,23 +407,17 @@ def compute_b_field_fdtd(
     b_avg = float(np.mean(np.sqrt(bx ** 2 + by ** 2 + bz ** 2)))
     b_max = float(np.max(np.sqrt(bx ** 2 + by ** 2 + bz ** 2)))
 
-    # Cell volume
+    # Cell sizes (mm -> m) for the sensor-region area.
     if len(mesh_x) > 1:
-        dx = float(np.mean(np.diff(mesh_x))) * 1e-3  # mm -> m
+        dx = float(np.mean(np.diff(mesh_x))) * 1e-3
     else:
         dx = 1e-3
     if len(mesh_y) > 1:
         dy = float(np.mean(np.diff(mesh_y))) * 1e-3
     else:
         dy = 1e-3
-    if len(mesh_z) > 1:
-        dz = float(np.mean(np.diff(mesh_z))) * 1e-3
-    else:
-        dz = 1e-3
-    cell_vol = dx * dy * dz
-    n_cells = (ix_max - ix_min) * (iy_max - iy_min) * (iz_max - iz_min)
 
-    # Flux = integral of B_normal over area
+    # Flux = mean |B_normal| over the sensor region × its area.
     # For a sensor whose normal is along the dominant B direction
     if sensor_region.axis == "z":
         b_normal = bz
@@ -415,8 +426,6 @@ def compute_b_field_fdtd(
     else:
         b_normal = bx
 
-    flux = float(np.mean(np.abs(b_normal))) * cell_vol * n_cells / (cell_vol * n_cells)
-    # Actually: flux = B_avg_normal * area
     area = (ix_max - ix_min) * dx * (iy_max - iy_min) * dy
     flux = float(np.mean(np.abs(b_normal))) * area
 
@@ -433,5 +442,4 @@ def compute_b_field_fdtd(
         flux_density_avg_mt=b_avg * 1e3,
         flux_density_max_mt=b_max * 1e3,
         mutual_inductance_nh=mutual_nh,
-        coupling_coefficient=min(abs(mutual_nh) / 1000, 1.0),
     )
