@@ -567,10 +567,12 @@ def fig_eye(s2p_path: Path, outdir: Path, n_bits: int = 500,
         ax.set_xlim(0.0, ui_ns)
         ax.set_ylim(-ylim, ylim)
         ax.text(0.985, 0.05,
-                f'height {eye.eye_height_v:.2f} V · '
-                f'width {eye.eye_width_ns * 1e3:.0f} ps '
+                f'H(P5–P95) {eye.eye_height_v:.2f} V · '
+                f'H(3σ) {eye.eye_height_3sigma_v:.2f} V · '
+                f'H@{eye.ber:.0e} {eye.eye_height_ber_v:.2f} V\n'
+                f'W(50%) {eye.eye_width_ns * 1e3:.0f} ps '
                 f'({eye.eye_width_ns / ui_ns * 100:.0f} % UI) · '
-                f'jitter {eye.jitter_rms_ps:.1f} ps RMS',
+                f'crossing jitter {eye.jitter_rms_ps:.1f} ps RMS',
                 transform=ax.transAxes, ha='right', fontsize=8.5,
                 color='0.3',
                 bbox=dict(facecolor='white', alpha=0.8, edgecolor='none',

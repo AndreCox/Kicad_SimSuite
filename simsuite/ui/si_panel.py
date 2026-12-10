@@ -427,9 +427,11 @@ class SIPanel(wx.Panel):
                 band = f'{fg[-1]:.1f} GHz' if len(fg) else 'n/a'
                 self._log.AppendText(
                     f'  Eye @10 Gbps (PRBS ⊛ S21, sweep ≤ {band}): '
-                    f'height={eye.eye_height_v:.3f} V, '
-                    f'width={eye.eye_width_ns:.3f} ns, '
-                    f'jitter={eye.jitter_rms_ps:.1f} ps RMS\n'
+                    f'H(P5–P95)={eye.eye_height_v:.3f} V, '
+                    f'H(3σ)={eye.eye_height_3sigma_v:.3f} V, '
+                    f'H@BER {eye.ber:.0e}={eye.eye_height_ber_v:.3f} V, '
+                    f'W(50%)={eye.eye_width_ns:.3f} ns, '
+                    f'crossing jitter RMS={eye.jitter_rms_ps:.1f} ps\n'
                 )
 
         except Exception as e:

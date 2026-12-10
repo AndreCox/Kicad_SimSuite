@@ -13,7 +13,7 @@ Verdict summary:
 | PI / IR-drop solver + electro-thermal | **Accurate**, analytically validated (T1–T7 battery, §11) | Low → fixed |
 | S-parameter TDR + group delay | **Accurate**, matches vendor guidance | — |
 | Eye diagram — convolution method | **Accurate** (standard PRBS⊛S21 approach) | — |
-| Eye diagram — metric definitions | Deviates from industry (3σ / BER) definitions | Medium |
+| Eye diagram — metric definitions | **Accurate** — 3σ + BER-referenced heights added, display metrics relabelled (§13) | Medium → fixed |
 | openEMS FDTD setup | Sound; demo-line Z0 needs a mesh-refinement check | Low |
 | Crosstalk analytical model | **Accurate** — rewritten on H-J + Simonovich (§12) | High → fixed |
 | B-field / current-sensor analytics | **Accurate** — closed-form finite-wire Biot-Savart (§6, fixed in `7d0b300`) | Critical → fixed |
@@ -379,6 +379,44 @@ formulas onto published models:
   `-m "not slow"` (286 passed full suite).
 - **fig17 regenerated** with the new model (NEXT saturation knee ≈1.2 GHz,
   FEXT crossover ≈5 GHz; vision-audited clean).
+
+## 13. Loop iteration #3 addendum (2026-12-10) — eye metric definitions
+
+§3 (eye metric definitions deviate from industry) fixed without
+touching the convolution method (already accurate):
+
+- **New metrics on the same decision-phase centre samples**
+  (`_prbs_eye` / `EyeResult` / `compute_eye`, additive — old fields
+  and API unchanged):
+  * `eye_height_3sigma_v` = (μ_hi − 3σ_hi) − (μ_lo + 3σ_lo) —
+    Gaussian 3σ opening (MathWorks `comm.EyeDiagram` convention).
+  * `eye_height_ber_v` = (μ_hi − Q·σ_hi) − (μ_lo + Q·σ_lo) with
+    Q = √2·erfcinv(2·BER), default BER = 1e-12 (Keysight/Sequel
+    convention; standard table anchors Q(1e-9) ≈ 6.00,
+    Q(1e-12) ≈ 7.03).
+  * `_erfcinv`: pure-stdlib bisection on `math.erfc`, verified
+    bit-for-bit against `scipy.special.erfcinv` on (0, 1].
+- **Display metrics relabelled** everywhere they surface (docstrings,
+  si_panel log, fig19, README): the P5–P95 opening (`eye_height_v`),
+  the 50 % envelope width (`eye_width_ns`) and the crossing RMS
+  jitter (`jitter_rms_ps`, includes ISI — not TJ@BER) are now
+  explicitly documented as NOT BER-referenced.
+- **Independent cross-check**: the §3 hand-computed values for the
+  fig19 demo channel (P5–P95 1.647 V, 3σ 1.501 V, 7σ 1.100 V) are
+  reproduced by the new implementation (1.65 / 1.50 / 1.09 V at
+  500 Mbps, seed 42) — the +10 % / +50 % overclaim is now surfaced
+  as separate, correctly-named metrics instead of hidden.
+- **fig19 regenerated**: two-line metrics box per panel; at 2 Gbps
+  H@1e-12 honestly reports 0.00 V (closed eye at BER reference);
+  vision audit clean.
+- **Ordering verified** on a synthetic single-pole 1 GHz channel at
+  1 Gbps: P5–P95 > 3σ > H@1e-9 > H@1e-12 > 0 (effective Gaussian k
+  per side 1.645 < 3 < 6.00 < 7.03); ideal channel collapses all
+  heights onto 2·A; zero channel → all zeros; BER outside (0, 0.5)
+  raises.
+- **Tests**: `tests/test_eye_metrics_accuracy.py` (10) + existing
+  `test_eye_numpy.py` (13) pass. Suite: 294 passed, 1 skipped under
+  `-m "not slow"` (2 deselected slow).
 
 ## Sources
 

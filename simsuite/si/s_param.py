@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -11,6 +12,26 @@ try:
     import skrf as rf
 except ImportError:
     rf = None
+
+
+def _erfcinv(y: float) -> float:
+    """Inverse complementary error function via bisection on ``math.erfc``.
+
+    Matches ``scipy.special.erfcinv`` bit-for-bit for y in (0, 1]; pure
+    stdlib so this module never hard-depends on scipy.  Used for the
+    Q-factor at a target BER:  Q = √2 · erfcinv(2·BER)  (Q(1e-9) ≈ 6.00,
+    Q(1e-12) ≈ 7.03 — standard BER/Q tables).
+    """
+    if not 0.0 < y <= 1.0:
+        raise ValueError(f'erfcinv domain is (0, 1], got {y}')
+    lo, hi = 0.0, 10.0          # erfc(10) ≈ 2e-44 covers y down to 1e-44
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if math.erfc(mid) > y:  # erfc is strictly decreasing
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
 
 
 @dataclass
@@ -29,11 +50,31 @@ class TDRResult:
 
 @dataclass
 class EyeResult:
+    """Eye-diagram overlay plus metrics.
+
+    Definitions (industry references):
+      * ``eye_height_v`` — P5–P95 percentile opening of the decision-phase
+        centre samples: a display metric, NOT BER-referenced.
+      * ``eye_width_ns`` — horizontal opening at 50 % of the peak P5/P95
+        envelope: a display metric.
+      * ``jitter_rms_ps`` — RMS deviation of mid-level crossings from
+        ideal bit boundaries (includes ISI; NOT TJ@BER).
+      * ``eye_height_3sigma_v`` — (μ_hi − 3σ_hi) − (μ_lo + 3σ_lo) on the
+        same centre samples: the Gaussian 3σ opening (MathWorks
+        ``comm.EyeDiagram`` convention).
+      * ``eye_height_ber_v`` — (μ_hi − Q·σ_hi) − (μ_lo + Q·σ_lo) with
+        Q = √2·erfcinv(2·BER): the BER-referenced opening (Keysight/
+        Sequel convention; Q(1e-12) ≈ 7).
+      * ``ber`` — target BER used for ``eye_height_ber_v``.
+    """
     time_ns: np.ndarray
     voltage: np.ndarray
     eye_height_v: float = 0.0
     eye_width_ns: float = 0.0
     jitter_rms_ps: float = 0.0
+    eye_height_3sigma_v: float = 0.0
+    eye_height_ber_v: float = 0.0
+    ber: float = 1e-12
 
 
 def _band_limited_impulse(
@@ -97,6 +138,7 @@ def _prbs_eye(
     amplitude_v: float = 1.0,
     samples_per_ui: int = 128,
     seed: int | None = None,
+    ber: float = 1e-12,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Eye diagram: NRZ PRBS convolved with the channel transfer S21(f).
 
@@ -118,11 +160,17 @@ def _prbs_eye(
     *received* mid-UI polarity (a channel delay cannot desynchronise
     the reference):
       * eye height — 5th/95th-percentile opening of the two polarity
-        clusters at the decision phase;
+        clusters at the decision phase (display metric; NOT BER-
+        referenced);
+      * eye height 3σ / @BER — (μ_hi − k·σ_hi) − (μ_lo + k·σ_lo) on the
+        same centre samples, k = 3 (Gaussian 3σ opening, MathWorks
+        convention) or k = Q(BER) = √2·erfcinv(2·BER) (Keysight/Sequel
+        convention, Q(1e-12) ≈ 7);
       * eye width — contiguous phase window around the decision phase
         where that opening is ≥ 50 % of its peak;
       * jitter RMS — std-dev of mid-level crossing times at the bit
-        boundaries (invariant to a constant channel delay).
+        boundaries (includes ISI; NOT TJ@BER; invariant to a constant
+        channel delay).
 
     Resolution note: a sweep of bandwidth B implies impulse-response
     structure on ~1/B timescales; an eye is only meaningful when the UI
@@ -143,6 +191,8 @@ def _prbs_eye(
         raise ValueError("samples_per_ui must be >= 8")
     if n_bits < 16:
         raise ValueError("n_bits must be >= 16")
+    if not 0.0 < ber < 0.5:
+        raise ValueError("ber must lie in (0, 0.5)")
 
     ui_ns = 1.0 / bitrate_gbps
     dt_ns = ui_ns / samples_per_ui
@@ -180,10 +230,19 @@ def _prbs_eye(
     lo_mask = ~hi_mask
     n_hi, n_lo = int(hi_mask.sum()), int(lo_mask.sum())
 
-    eye_h = eye_w = 0.0
+    eye_h = eye_w = eye_h_3s = eye_h_ber = 0.0
     if n_hi >= 2 and n_lo >= 2:
         eye_h = max(0.0, float(np.percentile(centers[hi_mask], 5)
                                - np.percentile(centers[lo_mask], 95)))
+        # Industry-referenced heights on the same centre samples:
+        # Gaussian per-level tails, k = 3 (3σ) or Q(BER).
+        mu_h = float(np.mean(centers[hi_mask]))
+        mu_l = float(np.mean(centers[lo_mask]))
+        sd_h = float(np.std(centers[hi_mask], ddof=1))
+        sd_l = float(np.std(centers[lo_mask], ddof=1))
+        eye_h_3s = max(0.0, (mu_h - 3.0 * sd_h) - (mu_l + 3.0 * sd_l))
+        q_ber = math.sqrt(2.0) * _erfcinv(2.0 * ber)
+        eye_h_ber = max(0.0, (mu_h - q_ber * sd_h) - (mu_l + q_ber * sd_l))
         open_p = (np.percentile(segs[hi_mask], 5, axis=0)
                   - np.percentile(segs[lo_mask], 95, axis=0))
         i_pk = int(np.argmax(open_p))
@@ -233,7 +292,9 @@ def _prbs_eye(
     pad_v[:, samples_per_ui] = np.nan
 
     metrics = {'eye_height_v': eye_h, 'eye_width_ns': eye_w,
-               'jitter_rms_ps': jitter_ps}
+               'jitter_rms_ps': jitter_ps,
+               'eye_height_3sigma_v': eye_h_3s,
+               'eye_height_ber_v': eye_h_ber, 'ber': ber}
     return pad_t.ravel(), pad_v.ravel(), metrics
 
 
@@ -372,12 +433,15 @@ class SParamAnalyzer:
 
     def compute_eye(self, bitrate_gbps: float = 10.0, n_bits: int = 300,
                     amplitude_v: float = 1.0, samples_per_ui: int = 128,
-                    seed: int | None = None) -> EyeResult | None:
+                    seed: int | None = None,
+                    ber: float = 1e-12) -> EyeResult | None:
         """Eye diagram of the S21 transmission response (PRBS ⊛ channel).
 
         Needs a ≥ 2-port network (a transmission path to analyse).
         Returns ``None`` when no network is loaded or the transform
         fails — the reason is logged at debug level, never swallowed.
+        ``ber`` sets the target BER for the BER-referenced height
+        (default 1e-12; see :class:`EyeResult` for all definitions).
         """
         if self._network is None or self._network.nports < 2:
             return None
@@ -387,13 +451,16 @@ class SParamAnalyzer:
             time_ns, voltage, metrics = _prbs_eye(
                 f, s21, bitrate_gbps=bitrate_gbps, n_bits=n_bits,
                 amplitude_v=amplitude_v, samples_per_ui=samples_per_ui,
-                seed=seed)
+                seed=seed, ber=ber)
             return EyeResult(
                 time_ns=time_ns,
                 voltage=voltage,
                 eye_height_v=metrics['eye_height_v'],
                 eye_width_ns=metrics['eye_width_ns'],
                 jitter_rms_ps=metrics['jitter_rms_ps'],
+                eye_height_3sigma_v=metrics['eye_height_3sigma_v'],
+                eye_height_ber_v=metrics['eye_height_ber_v'],
+                ber=ber,
             )
         except Exception as e:
             logger.debug("Eye computation failed: %r", e, exc_info=True)

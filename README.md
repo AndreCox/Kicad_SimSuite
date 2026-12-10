@@ -71,8 +71,12 @@ docs/accuracy-audit.md).
 ![Coupled-microstrip crosstalk](validation_images/fig17_crosstalk.png)
 ![Eye diagram](validation_images/fig19_eye_diagram.png)
 
-The eye is a seeded NRZ PRBS convolved with the measured S21 — height,
-width and jitter are measured from the overlay itself. The 1 MHz–1 GHz
+The eye is a seeded NRZ PRBS convolved with the measured S21. Heights
+are reported three ways from the same decision-phase samples: the
+P5–P95 percentile opening (display metric), the Gaussian 3σ opening,
+and the BER-referenced opening at 1e-12 (Q ≈ 7σ per side — Keysight/
+Sequel convention); width is the 50 % envelope opening and jitter the
+RMS of mid-level crossings (includes ISI — not TJ@BER). The 1 MHz–1 GHz
 demo sweep limits the open eye to ≲ 1 Gbps; at 2 Gbps the same channel
 visibly closes, which is the sweep bandwidth talking, not the line.
 
@@ -253,7 +257,7 @@ targeted handling.
 ## Tests
 
 ```bash
-uv run python -m pytest tests/ -m "not slow" -v   # 284 tests
+uv run python -m pytest tests/ -m "not slow" -v   # 294 tests
 uv run python -m pytest tests/ -v                 # includes slow FDTD e2e runs
 uv run python scripts/verify_solver.py            # analytic verification
 uv run python scripts/render_validation_images.py # regenerate figures
