@@ -277,7 +277,9 @@ class BoardData:
     def board_bounds_mm(self) -> tuple[float, float, float, float]:
         """Compute board bounding box in mm from all geometry.
 
-        Uses vectorized numpy for tracks/pads/vias instead of Python loops.
+        Collects track endpoints, pad/via positions and zone outline points
+        into coordinate lists, then takes min/max.  Board-sized geometry
+        (thousands of primitives) makes the Python loop cost negligible.
         """
         all_x: list[float] = []
         all_y: list[float] = []
