@@ -12,11 +12,15 @@ figures from ``render_validation_images.py`` / the demo scripts):
 - ``fig17_crosstalk.png``        NEXT/FEXT vs frequency (analytical model)
 - ``fig18_pdn_streamlines.png``  IR-drop map + current-flow arrows on the
                                  dominant copper layer of the PDB Vout bus
+- ``fig19_eye_diagram.png``      NRZ PRBS convolved with the measured S21
+                                 eye, at two bitrates
 
-All plots use real simulation/analysis data — no synthetic traces.  The
-eye diagram from ``SParamAnalyzer.compute_eye`` (PRBS ⊛ S21 convolution)
-is not plotted here: the 1 GHz demo sweep cannot resolve a multi-Gbps
-eye, and a band-starved figure would misrepresent the analysis.
+All plots use real simulation/analysis data — no synthetic traces.
+``compute_eye`` is a genuine S21 convolution (seeded NRZ PRBS through
+the measured transfer function): the 1 MHz–1 GHz demo sweep caps the
+usable bitrate near ~1 Gbps, so fig19 shows 500 Mbps (wide open) beside
+2 Gbps (band-limited) — the sweep ceiling is part of the story, not
+hidden.
 
 Usage:
     python3 scripts/render_readme_showcase.py [--figs all|gif,gifcand,...]
@@ -518,11 +522,72 @@ def fig_pdn_streamlines(board_path: Path, outdir: Path,
 
 
 # ---------------------------------------------------------------------------
+#  fig19 — eye diagram: NRZ PRBS convolved with the measured S21
+# ---------------------------------------------------------------------------
+def fig_eye(s2p_path: Path, outdir: Path, n_bits: int = 500,
+            seed: int = 42) -> Path:
+    """Two bitrates on the same channel: open eye vs band-limited eye.
+
+    The 1 MHz–1 GHz VNA sweep implies ~1 ns impulse granularity, so a
+    multi-Gbps NRZ eye cannot open — the figure reports that honestly.
+    Metrics are measured from the overlay by ``compute_eye``, never
+    assumed; ``seed`` is fixed so the figure is reproducible.
+    """
+    from simsuite.si.s_param import SParamAnalyzer
+
+    an = SParamAnalyzer()
+    an.load_touchstone(str(s2p_path))
+
+    panels = (
+        (0.5, C_ACCENT, '500 Mbps NRZ — wide open'),
+        (2.0, C_WARM, '2 Gbps NRZ — limited by the 1 GHz sweep'),
+    )
+    eyes = []
+    for br, _color, _ptitle in panels:
+        eye = an.compute_eye(bitrate_gbps=br, n_bits=n_bits,
+                             amplitude_v=1.0, samples_per_ui=128,
+                             seed=seed)
+        if eye is None:
+            raise RuntimeError(f'compute_eye failed at {br} Gbps')
+        eyes.append(eye)
+
+    # Shared symmetric limits so the two panels stay comparable.
+    vmax = max(float(np.nanmax(np.abs(e.voltage))) for e in eyes)
+    ylim = 1.12 * vmax
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.6))
+    for ax, (br, color, ptitle), eye in zip(axes, panels, eyes,
+                                            strict=True):
+        ui_ns = 1.0 / br
+        ax.plot(eye.time_ns, eye.voltage, color=color, lw=0.4, alpha=0.30)
+        ax.axhline(0.0, color='0.6', lw=0.7, ls=':')
+        ax.set_xlim(0.0, ui_ns)
+        ax.set_ylim(-ylim, ylim)
+        ax.text(0.985, 0.05,
+                f'height {eye.eye_height_v:.2f} V · '
+                f'width {eye.eye_width_ns * 1e3:.0f} ps '
+                f'({eye.eye_width_ns / ui_ns * 100:.0f} % UI) · '
+                f'jitter {eye.jitter_rms_ps:.1f} ps RMS',
+                transform=ax.transAxes, ha='right', fontsize=8.5,
+                color='0.3',
+                bbox=dict(facecolor='white', alpha=0.8, edgecolor='none',
+                          pad=1.5))
+        ax.set_xlabel('time within UI [ns]')
+        ax.set_ylabel('voltage [V]')
+        _style_ax(ax, ptitle)
+
+    fig.suptitle('Eye diagram — seeded NRZ PRBS convolved with the measured '
+                 'S21 (4 mm microstrip, 1 MHz–1 GHz sweep)', fontsize=12)
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    return _savefig(fig, outdir / 'fig19_eye_diagram.png')
+
+
+# ---------------------------------------------------------------------------
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--figs', default='all',
                     help='comma list: gif,gifcand,fdtdmovie,waterfall,tdr,'
-                         'crosstalk,pdn,all')
+                         'crosstalk,pdn,eye,all')
     ap.add_argument('--outdir', type=Path, default=REPO / 'validation_images')
     ap.add_argument('--sim-dir', type=Path, default=DEFAULT_SIM)
     ap.add_argument('--h5', type=Path, default=DEFAULT_H5)
@@ -535,7 +600,7 @@ def main() -> int:
     args.outdir.mkdir(parents=True, exist_ok=True)
     want = set(args.figs.split(','))
     all_figs = {'gif', 'gifcand', 'fdtdmovie', 'waterfall', 'tdr',
-                'crosstalk', 'pdn'}
+                'crosstalk', 'pdn', 'eye'}
     if 'all' in want:
         want = all_figs - {'gifcand', 'fdtdmovie'}
 
@@ -554,6 +619,8 @@ def main() -> int:
         fig_crosstalk(args.outdir)
     if 'pdn' in want:
         fig_pdn_streamlines(args.board, args.outdir)
+    if 'eye' in want:
+        fig_eye(args.s2p, args.outdir)
     return 0
 
 

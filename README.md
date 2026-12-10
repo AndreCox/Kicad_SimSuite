@@ -55,9 +55,9 @@ Six-layer coupled thermal, 50 × 50 mm.
 ![Multilayer thermal](validation_images/fig4_multilayer_thermal.png)
 
 Microstrip demo: 4 mm line on 0.8 mm substrate, 0.2 mm FDTD cells.
-E and H isosurfaces, cut planes, S-parameters, TDR, group delay and
-crosstalk — all from a single run (the animated isosurface sweep is
-the hero image above).
+E and H isosurfaces, cut planes, S-parameters, TDR, group delay,
+crosstalk and a PRBS-convolved eye diagram — all from a single run
+(the animated isosurface sweep is the hero image above).
 
 ![H-field isosurfaces](validation_images/fig6_em3d_hfield_iso.png)
 ![E-field vertical cut](validation_images/fig7_em3d_efield_cut.png)
@@ -66,6 +66,12 @@ the hero image above).
 ![Return-loss waterfall](validation_images/fig15_sparam_waterfall.png)
 ![TDR impedance and group delay](validation_images/fig16_tdr_groupdelay.png)
 ![Coupled-microstrip crosstalk](validation_images/fig17_crosstalk.png)
+![Eye diagram](validation_images/fig19_eye_diagram.png)
+
+The eye is a seeded NRZ PRBS convolved with the measured S21 — height,
+width and jitter are measured from the overlay itself. The 1 MHz–1 GHz
+demo sweep limits the open eye to ≲ 1 Gbps; at 2 Gbps the same channel
+visibly closes, which is the sweep bandwidth talking, not the line.
 
 Real-board validation: 6-layer power distribution board, 50 × 50 mm.
 Battery input feeds a 24 V motor bus, an LM5148 synchronous buck
@@ -244,7 +250,7 @@ targeted handling.
 ## Tests
 
 ```bash
-uv run python -m pytest tests/ -m "not slow" -v   # 237 tests
+uv run python -m pytest tests/ -m "not slow" -v   # 250 tests
 uv run python -m pytest tests/ -v                 # includes slow FDTD e2e runs
 uv run python scripts/verify_solver.py            # analytic verification
 uv run python scripts/render_validation_images.py # regenerate figures
