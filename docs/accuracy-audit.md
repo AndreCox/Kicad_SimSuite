@@ -1297,6 +1297,63 @@ source/mesh-aligned, not boundary-driven. The msl style does not rescue
 it; the §25 queued items (port-geometry validation, converged e2e
 fixtures) stand.
 
+## 28. Port-geometry review vs the openEMS tutorial (2026-12-10) — MSLPort mesh-snaps the source/meas planes; feed-shift and port-edge extension diverge from the tutorial; shipped msl default re-verified end-to-end at HEAD
+
+**Scope.** Queue item 2 (24 mm fixture convergence), the "port-geometry
+review" step. Code-level comparison of the bridge's MSLPort usage
+(`simsuite/si/openems_bridge.py`, generate_script ports section, at HEAD
+ddfebfb) against the validated tutorial
+(`vendor/openems/share/openEMS/python/Tutorials/MSL_NotchFilter.py`) and
+the vendored `openEMS/ports.py` MSLPort implementation. Review only — no
+solver change.
+
+**Finding A — the excitation/measurement planes ARE mesh-aligned in the
+propagation direction.** `MSLPort.__init__` snaps the feed plane to the
+mesh line nearest `start + FeedShift·direction` (ports.py:397-401) and
+places the voltage/current probes on consecutive mesh lines about
+`MeasPlaneShift` (ports.py:355-394). So §25's "source box misaligned with
+the mesh" cannot apply to the prop-direction coordinate — the source
+sheet sits on a mesh line by construction. Any residual misalignment is
+transverse (y) or in the source's z-extent; §25 wake #17 already showed y
+edge mesh lines alone do not clear the truncation. This refines §25's
+leading hypothesis rather than contradicting it.
+
+**Finding B — feed-shift magnitude differs.** Tutorial: `FeedShift =
+10*resolution` (10 cells; ≈4.5 mm on its 50 mm line ≈ 9 %). Bridge:
+`feed_shift = max(2*res, 0.2)` (≈2 cells; 0.4 mm on the 4 mm demo line
+≈ 10 %). As a fraction of line length the two are comparable, but the
+bridge leaves only ~2 resolved cells between the port edge and the source
+sheet vs the tutorial's ~10. Whether the thinner source-edge buffer
+affects the 24 mm fixture's near-field residual is untested.
+
+**Finding C — the port-edge metal extension is a bridge invention.** The
+bridge carries the trace metal from the port edge out to the domain
+boundary (openems_bridge.py:598-627; "A/B verified on a 4 mm demo line:
+0.985 → 0.089 at 0.5 GHz"). The tutorial has no such extension — its two
+ports' MSL-plane sheets span the whole line. §25 already flagged the
+placement divergence; this confirms the mechanism.
+
+**Finding D — metal-argument semantics match.** Both connect the MSLPort
+to the line's own metal (tutorial: `pec`, which also carries the stub;
+bridge: the trace-metal variable). MSLPort adds its msl-plane sheet to
+that metal (ports.py:345-349). No divergence.
+
+**End-to-end re-verification at HEAD ddfebfb.**
+`scripts/demo_microstrip_3d.py --skip-render` (host ABI
+/usr/bin/python3.14, vendor openEMS): success=True in 9.0 s, **no
+truncation warning**, quasi-DC Z0 = 70.78 Ω (−1.0 % vs the 71.5 Ω closed
+form), |S11(f_min)| = 0.1721, |S21(f_min)| = 0.9993, max |S21| = 1.0009,
+max |S11|²+|S21|² ≈ 1.03 (converged-run numerics; vs the 2.1
+non-passivity of §25's truncated fixtures). Exact reproduction of §27's
+shipped-default validation — the `msl` default is sound at the current
+HEAD.
+
+**Not resolved.** Findings B/C are candidate contributors to the 24 mm
+fixture stagnation but are unvalidated; the fixture still needs §25's
+traveling-wave-separation validation and a converged e2e rebuild. The
+panel boundary-style default decision (queue item 3) is untouched. No
+code changed this iteration.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
