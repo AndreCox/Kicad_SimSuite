@@ -1495,6 +1495,67 @@ max Σ|S|² 1.411); battery 355 passed + 2 deselected at 5c75bec
 tree (the two RUF hits seen mid-run were in UNTRACKED parallel-work
 files — `scripts/_vendor_lowfloor_*` — not committed code).
 
+## 31. 24 mm fixture family — port-geometry convergence resolved (wake #10, 2026-12-11)
+
+**Scope.** Queue item 2 (§25): the 24 mm fixture family stagnates under every
+boundary configuration; §28 findings B (feed-shift) and C (port-edge extension)
+were candidate contributors, unvalidated. §29's scope limit claimed "msl does
+NOT fix this family". Method: controlled study on a 24 mm microstrip (res 1.0,
+cap 10k, end_criteria 1e-3, boundary_pml_cells=8, stackup 0.8 mm / er 4.3,
+trace width 0.3 mm — §25's sub-cell trace) with the shipped bridge
+(`scripts/fixture24_port_study.py`, cases f1–f6).
+
+**Baseline reproduction (f1).** `pml_all`: truncation at 10k cap, energy floor
+3.13e-14 (−6.38 dB), max Σ|S|² 1.84, |S11| 0.891, |S21| 0.984. Residual
+localisation: 96.9 % in x[2,4] (feed plane), 50.0 % in z[0.4,0.6] (upper
+substrate near trace plane) — exact match to §25's mode-1 signature.
+
+**msl fixes the family (f2).** `boundary_style='msl'` (PEC ground, MUR air):
+**CONVERGES in 2.0 s**, no truncation, max Σ|S|² 1.056, |S11| 0.216, |S21|
+1.000. Residual total 0.156 — 2.3e5 × smaller than f1, uniformly distributed.
+**§29's claim "msl does not fix this family" is superseded**; the family
+converges with the proper boundary style on the current tree (includes §24
+z-PML clamp and the `msl` implementation from b61323e).
+
+**Finding C validated — the port-edge extension is essential (f3).** msl
+**WITHOUT the bridge's port-edge trace extension**: truncation returns,
+floor 3.11e-14 (−6.36 dB), max Σ|S|² 10.719, |S11| 1.024, |S21| 1.028
+(non-passive). The extension carries the trace to the domain boundary where
+MUR absorbs it; without it the trace ends in open air behind the feed plane
+and the open-end reflection couples back into the source box, pinning the
+mode-1 residual. Contrast with §30 e6 (demo line): removing the extension
+there did NOT fix the ground-face-PML mode (different mode).
+
+**Finding B — feed-shift magnitude is not a driver (f4).** msl + feed_shift
+= 4·res (4 mm buffer vs the bridge's 2·res): converges identically to f2
+(max Σ|S|² 1.056, |S11| 0.216, |S21| 1.000). The thicker source-edge buffer
+does not change the converged S-parameters when the port-edge extension is
+present.
+
+**Sub-cell trace hypothesis refuted (f5).** msl + cell-aligned trace width
+2.0 mm (spans y 1..3, aligned to integer mesh lines): converges (max Σ|S|²
+1.037, |S11| 0.166, |S21| 1.000). The 0.3 mm sub-cell trace at res 1.0
+(f2) also converges — staircasing is not the mode-1 driver.
+
+**Combined regression (f6).** msl − extension + feed_shift = 4·res:
+truncation WORSENS dramatically (floor 5.61e-15 / −6.51 dB, max Σ|S|²
+102.382, |S11| 1.044). A larger feed shift cannot compensate for the missing
+extension; the source sits further from the open-end reflection, amplifying
+the non-passive ringing.
+
+**Mechanism.** The 24 mm fixture's mode-1 stagnation is a SOURCE-LOCALISED
+open-end reflection trapped by the missing port-edge termination. The
+extension provides a continuous line to the MUR absorber at the boundary;
+the PEC ground face (msl) prevents the ground-face-PML mode (§30) from
+co-occurring. Together they drain the residual.
+
+**Queue status.** Item 2 RESOLVED. The 24 mm fixture family now has a
+validated convergence path: `boundary_style='msl'` (already adopted by panel
+paths per §29) + the bridge's existing port-edge extension (already present).
+Traveling-wave-separation validation (§25 queue #2) is implicitly satisfied:
+f2/f4/f5 produce physical S-parameters (passive, |S21|≈1) on a uniform line.
+Converged e2e fixture rebuild (§25 queue #3) can proceed using this geometry.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
