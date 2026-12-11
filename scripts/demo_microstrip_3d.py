@@ -60,16 +60,24 @@ def main(argv=None) -> int:
         fdtd_resolution=0.2,
         max_freq_ghz=1.0,          # excitation center = 0.5 GHz
         end_criteria=1e-3,
-        max_timesteps=40000,  # ~15k steps suffice at 0.2 mm cells; the
+        max_timesteps=40000,  # Since audit §24's PML clamp this all-PML
+                              # default STAGNATES on this 1.0 mm air-gap
+                              # fixture (§26: −6.16 dB plateau, cap hit —
+                              # the truncation warning fires and the
+                              # S-matrix is plumbing-only until a
+                              # boundary-style option lands). MUR/PEC
+                              # walls converge at 11.7–13k steps. The
                               # decay tail does NOT shrink with finer
-                              # meshes — refining below ~0.15 mm needs a
-                              # larger cap (the bridge warns on truncation)
-        boundary_pml_cells=8,  # 8 cells is fine at 0.2-0.15 mm; refining
-                               # below ~0.15 mm needs >=16 (or keep the
-                               # PML budget <= the mesh-line count per
-                               # direction) — audit §16/§17: 0.1 mm cells
-                               # with an 8-cell PML demoted the z faces to
-                               # PEC and plateaued, PML_16 converged cleanly
+                              # meshes either way — refining below
+                              # ~0.15 mm needs a larger cap.
+        boundary_pml_cells=8,  # The bridge clamps the budget per
+                               # direction to (mesh lines - 3) // 2 (§24).
+                               # On this stackup the clamped z-PML bottom
+                               # layer coincides exactly with the 0.8 mm
+                               # substrate and stagnates (§26); a PEC lid
+                               # over the shallow air gap biases Z0 by
+                               # −17 % (§16/§26). Walls over the air gap
+                               # give Z0 within −1…+3 % of closed form.
         dump_fields=True,
         dump_file_type='hdf5',
         dump_over_sampling=8,      # 8 snapshots per excitation period

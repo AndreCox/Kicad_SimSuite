@@ -550,6 +550,15 @@ in the script).
    cannot fix edge placement. **Verdict: quote closed-form Z0 for the
    demo line; FDTD stays authoritative for relative comparisons, timing
    and field shape.**
+
+   **RE-EXAMINED (wake #17, §26): the "structural" verdict is CORRECTED.**
+   The −12…−17 % deviation was a PEC-lid artifact — every §16 run had the
+   z faces demoted to PEC (§16 finding 2), putting a perfect conductor
+   1.0 mm above the trace in the shallow air gap, which loads the fringing
+   fields. With absorbing top faces FDTD Z0 matches closed form within
+   −1…+3 % across 0.2/0.15/0.1 mm, all runs converging naturally. The
+   "4-cell trace width dominates" explanation is superseded; findings 2–3
+   (PML budget rules, NrTS warning) stand.
 2. **PML cell budget interacts with resolution.** Setup-only mapping
    (`FDTD.Run(setup_only=True)`): the z-PML is demoted to PEC whenever the
    z mesh has fewer cells than the PML budget needs — at 0.2/0.15 mm
@@ -1039,6 +1048,16 @@ never physical), and that a converged fixture (longer line, larger
 NrTS) is queued. Earlier audit language citing those numbers as
 "verified" is superseded by this section.
 
+**Wake #17 consequence (§26).** The clamp converted the demo line's
+accidental pre-clamp convergence (silent z-PEC → 12,980 steps, lid-biased
+Z0 59 Ω) into an all-PML run that stagnates at −6.16 dB and hits the demo
+script's 40k cap: the truncation warning fires honestly, but the showcase
+S-matrix is now plumbing-only where it used to be (biased but) converged.
+The isolation matrix (§26) shows the openEMS-documented tutorial pattern
+(PML along the propagation direction, walls on the sides/top) converges
+cleanly there with Z0 within −1…+3 % — a boundary-style option /
+tutorial-style default for port demos is queued, not implemented here.
+
 **State.** Suite **350 passed**, 1 skipped, 2 deselected (-m "not slow",
 repo .venv); scoped ruff clean. openEMS criterion cross-checked against
 four empirical fixtures (10 z lines: PML_8/PML_4 demote, PML_2 honored;
@@ -1110,6 +1129,111 @@ caveat.
    traveling-wave-separation validation against a known-good case.
 3. Rebuild the slow e2e fixtures only after 1+2, with convergence and
    passivity assertions that mean something physically.
+
+**Wake #17 refinement — two distinct stagnation modes, do not conflate.**
+(1) The 24 mm fixture family stagnates under EVERY boundary configuration
+tested (evidence 4), and tutorial-style interface mesh lines alone do not
+fix it: adding trace-edge y-lines (1.683/1.933/2.067/2.317) changes
+|S11| 0.909 → 0.809 and peak energy 1.896 → 1.506 but truncation persists
+(scratch probes, 12k steps, res 1.0; with/without SmoothMeshLines). Queued
+fix #1 tested in isolation: necessary direction, not sufficient. (2) The
+demo line shows a DIFFERENT, PML-specific mode (§26): clean natural
+convergence at 11.7–13k steps under MUR/PEC walls (Z0 within −1…+3 % of
+closed form), stagnation only under the all-PML / clamped-z-PML
+configuration. "Boundary-independent" applies to mode (1) only — the
+24 mm fixture's residual is source/mesh-aligned (hypothesis above), while
+the demo line's is a z-PML configuration effect.
+
+## 26. §16 Z0-verdict re-examination (wake #17, 2026-12-10) — the −12…−17 % deviation was a PEC-lid artifact; with absorbing top faces FDTD Z0 is accurate to −1…+3 %
+
+**Why re-examined.** §16's verdict ("structural, not a resolution
+artifact … quote closed-form Z0") rested on pre-clamp runs whose z faces
+were silently demoted to PEC (§16 finding 2) — including the TOP face
+directly above the trace. §24's clamp now honors z-PML there, and §25
+showed stagnation on other fixtures, so the verdict's data basis needed
+re-examination against the shipped boundary handling before it could
+stand (wake #15 queue item).
+
+**Reproduction check.** The pre-clamp configuration (x/y-PML_8 +
+z-PEC/PEC) reproduces §16's 0.2 mm number EXACTLY under current code:
+59.03 Ω, natural termination at 12,980 steps (8.8 s, 101,101 cells). The
+§23/§24 geometry changes did not move it — the §16 measurements were
+sound; the lid was the variable.
+
+**Isolation matrix** (demo geometry, res 0.2 mm, 101×91×11 = 101,101
+cells; BC order x, y, z-lo, z-hi; all rows except the last converge
+naturally):
+
+| x | y | z-lo | z-hi | Steps | Z_dc | dev vs 71.5 Ω |
+|---|---|------|------|-------|------|---------------|
+| PML_8 | PML_8 | PEC | **PEC** | 12,980 | 59.03 Ω | −17.4 % |
+| PML_8 | PML_8 | PEC | **MUR** | 11,682 | 70.78 Ω | −1.0 % |
+| PML_8 | MUR | PEC | **PEC** | 12,980 | 59.35 Ω | −17.0 % |
+| PML_8 | MUR | PEC | **MUR** | 11,682 | 70.78 Ω | −1.0 % |
+| PML_8 | PML_8 | PML_4 | PML_4 | 400,000 (cap) | 433.17 Ω | +506 % — stagnates −6.16 dB |
+
+The **z-top face is the sole lever**: PEC lid → ~59 Ω; MUR lid → 70.78 Ω
+(identical to 0.01 Ω regardless of the y treatment — y is second-order,
+±0.3 Ω). Sanity anchor: quasi-DC |S11| for 71.5 Ω is (Z−50)/(Z+50) =
+0.1770; measured 0.1721 under the MUR lid. The all-PML row (the shipped
+post-clamp default, z clamped 8 → 4) stagnates: energy flat at 2.47e-13
+(−6.16 dB) from 2m26s to the 400k cap, probe window 154 ns vs 5.73 ns
+excitation, |S11|(f_min) 0.793 — garbage.
+
+**Refinement under the MUR lid** (x/y-PML_8 + z-PEC/MUR; §16's
+"never converging on 71.3–71.8" claim re-tested):
+
+| Resolution | Steps (natural) | Wall | Z_dc | dev vs 71.5 Ω |
+|------------|-----------------|------|------|---------------|
+| 0.20 mm | 11,682 | 8.7 s | 70.78 Ω | −1.0 % |
+| 0.15 mm | 15,867 | 15.2 s | 73.66 Ω | +3.0 % |
+| 0.10 mm | 23,364 | 34.5 s | 73.13 Ω | +2.3 % |
+
+The deviation collapses from −12…−17 % (PEC lid) to −1…+3 % — within the
+combined uncertainty of the closed forms (IPC-2141A is itself quoted at
+~5–10 %, source 7) and FDTD trace-edge discretization. Still slightly
+non-monotonic (0.15 mm peaks at +3.0 %), so a residual mesh error remains,
+but an order of magnitude smaller than §16 reported.
+
+**Mechanism (labelled hypothesis, not proven).** The demo stackup leaves
+only 1.0 mm of air above the trace sheet (trace at z = 0.8 mm, domain top
+z = 1.8 mm). A PEC directly overhead reflects the fringing E-field back
+down → raises effective per-unit-length capacitance → biases Z0 low; the
+closed forms assume semi-infinite air. MUR (near-open) terminates the
+fringing field as radiation would. The all-PML stagnation is separate:
+the clamped z-PML_4 bottom layer (4 × 0.2 mm = 0.8 mm) coincides EXACTLY
+with the 0.8 mm substrate — an inhomogeneous-PML coincidence that pins a
+residual. Which detail matters is unresolved: the upstream tutorial also
+embeds its substrate inside the x/y PMLs yet converges (−60.2 dB, §25
+evidence 5), so substrate-in-PML alone is not sufficient; candidates are
+the source sheet spanning the full substrate height adjacent to the z-PML,
+or the PML profile across the dielectric/air interface inside the layer.
+
+**Verdict correction.** §16 finding 1 is superseded: the deviation was
+boundary-loading, not structural mesh error. FDTD Z0 on the demo line is
+accurate to a few percent with absorbing top faces. "Quote closed-form
+Z0; FDTD for relative comparisons only" relaxes to: FDTD is a valid
+absolute Z0 source on this geometry provided (a) the face over the
+shallow air gap is absorbing and (b) the all-PML default is not used on
+shallow-air fixtures until the z-PML stagnation mode is resolved. §16
+findings 2–3 stand (§24/§25 extended, not contradicted them).
+
+**Product consequence (queued, not implemented here).** Post-clamp, the
+all-PML default hits the demo script's 40k cap on this fixture (stagnation
+→ truncation warning fires, S-matrix unusable). The openEMS-documented
+tutorial pattern (PML along the propagation direction, walls on the
+sides/top — the tutorial's own BC) avoids BOTH failure modes on this
+geometry and is the natural default candidate for port-based demos.
+Queued: (1) boundary-style option on the bridge (propagation-direction
+PML + walls, or explicit per-face control); (2) resolve the z-PML
+stagnation mechanism above; (3) only then decide panel/demo defaults.
+The demo script's stale "~15k steps suffice" / PML_8 guidance comments are
+corrected in this iteration to state the current behavior.
+
+**Operational note.** The 590 s foreground cap orphaned a 0.15 mm sweep
+run (openEMS kept running after the wrapper died — found via
+`pgrep -x openEMS`, killed). Long sweeps belong in background jobs or
+with per-run caps sized to the foreground budget.
 
 ## Sources
 
