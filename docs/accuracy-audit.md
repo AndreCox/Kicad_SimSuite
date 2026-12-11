@@ -1556,6 +1556,61 @@ Traveling-wave-separation validation (§25 queue #2) is implicitly satisfied:
 f2/f4/f5 produce physical S-parameters (passive, |S21|≈1) on a uniform line.
 Converged e2e fixture rebuild (§25 queue #3) can proceed using this geometry.
 
+## 32. Slow e2e fixtures rebuilt on the §31 converged geometry — convergence + physical S-parameter assertions (wake #11, 2026-12-11)
+
+**Scope.** §25 queue #3 — "Rebuild the slow e2e fixtures only after
+1+2, with convergence and passivity assertions that mean something
+physically" — the last queued item; §31 green-lit it ("can proceed
+using this geometry"). Both `slow`-marked real-FDTD fixtures in
+`tests/test_openems_script_api.py` replaced their truncated coarse
+config (4 mm line, cap 1500, end_criteria 1e-2, all-PML) with the
+§31-validated converged geometry: 24 mm microstrip (board 26×4, trace
+(1,2)→(25,2), width 0.3 mm sub-cell), res 1.0, cap 10k, end_criteria
+1e-3, boundary_pml_cells=8, `boundary_style='msl'`, via a shared
+`_converged_fixture_project()` helper. `TestOpenEMSEndToEndSmokeReal`
+→ `TestOpenEMSE2EConvergedReal`; plumbing checks (Touchstone format,
+matrix shape/round-trip, non-degeneracy) kept everywhere.
+
+**Measurement (host py3.14 + the v0.4.12 low-glibc vendor bundle).**
+Single `run()`: converges, no truncation, 2.7 s. `run_smatrix()`
+(2 per-port runs): converges, no truncation, 4.8 s. Both excitation
+columns: max Σ|S|² = 1.0556 — matching §31 f2's 1.056 through the
+real test path, corroborating the v0.4.12 "FDTD bit-for-bit vs the
+FC44 reference" claim. |S11| mean 0.2163 (range 0.2149–0.2171);
+|S21| mean 1.0003 (range 0.9973–1.0047); sweep reciprocity error
+2.1e-6; mirror-symmetry error < 5e-5.
+
+**Assertion design (thresholds cite the measurement above).**
+- Convergence: `truncation_warning is None` on both fixtures — the
+  §25/§30/§31 failure mode is now a test failure, not a caveat.
+- Passivity: per-excited-port COLUMN energy sum ≤ 1.10 (measured
+  1.0556; the truncated era reached 1.84/10.7/102.4). The old
+  per-element `|S| ≤ 1+1e-6` check is WITHDRAWN: the converged
+  lossless line's |S21| numerically overshoots 1 by ~0.5 % (max
+  1.0047), so a physically correct converged run would fail it —
+  the column sum is the meaningful energy criterion.
+- Uniform-line sanity: |S21| mean > 0.90, |S11| mean < 0.40 (24 mm
+  of lossless line at ≤ 1 GHz ≈ λ/6.7 — most power transits).
+- Reciprocity threshold kept at 1e-5 (measured 2.1e-6, ~5× margin);
+  comment updated from the truncated-era noise figure.
+- NEW mirror-symmetry check in the sweep: |S11| == |S22| < 0.01
+  (measured < 5e-5) — the fixture is symmetric about mid-span;
+  catches gross asymmetry (e.g. a mis-placed port-edge extension).
+- Note: the single-run fixture's S12/S22 are reciprocity/symmetry
+  ESTIMATES by `run()` (error exactly 0), so genuine two-run
+  reciprocity lives only in the sweep test.
+
+**Verification (this iteration).** `pytest tests/test_openems_script_api.py
+-m slow` → 2 passed in 7.98 s (host /usr/bin/python3.14, vendor
+bundle — the KiCad-like ABI per the standing rule); battery 355
+passed + 2 deselected at HEAD (repo .venv); scoped ruff clean
+(the one I001 hit was this commit's own import order, fixed in the
+same edit).
+
+**Product consequence.** None — test-suite only. The e2e fixtures now
+assert physics (convergence + passivity + reciprocity + symmetry +
+line sanity) instead of documenting their own truncation.
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note

@@ -17,11 +17,13 @@ when the bindings are installed:
    NrTS=...)`` and port calls the script emits (``MSLPort(...)`` at
    trace endpoints, ``LumpedPort(CSX, num, R, start, stop, 'z', excite=,
    priority=)`` as the interior fallback) must execute.
-4. **End-to-end smoke** (``slow`` marker, deselected by the default test
-   command): a coarse real FDTD run through ``OpenEMSProject.run()`` must
-   produce a Touchstone file; a coarse real per-port-excitation sweep
-   through ``OpenEMSProject.run_smatrix()`` must assemble a full 2-port
-   S-matrix (passivity + reciprocity + Touchstone round-trip).
+4. **End-to-end converged fixtures** (``slow`` marker, deselected by the
+   default test command): real FDTD runs on the §31-validated 24 mm
+   geometry must converge (no truncation) and produce physically
+   meaningful S-parameters — ``OpenEMSProject.run()`` a Touchstone with
+   passivity + uniform-line sanity; ``OpenEMSProject.run_smatrix()`` a
+   full 2-port S-matrix (passivity + reciprocity + mirror symmetry +
+   Touchstone round-trip). Rebuilt per audit §25 queue #3 / §31.
 
 Skip policy: all tests skip cleanly when openEMS bindings are not
 installed (graceful-degradation rule from OVERNIGHT_MISSION.md).
@@ -44,6 +46,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from simsuite.si.openems_bridge import OpenEMSConfig, OpenEMSProject, _pml_budget_for_lines, build_layer_z_map
 from simsuite.si.stackup import DielectricLayer, StackupBuild
+from simsuite.si.touchstone import parse_touchstone
 from simsuite.si.trace_extractor import TraceNet, TraceSegment
 
 _IMPORT_CACHE = None
@@ -374,46 +377,115 @@ class TestMeshRefinementAndDumpWiring(unittest.TestCase):
         self.assertIn('dump_h.SetOverSampling(4)', default)
 
 
+# ---------------------------------------------------------------------------
+# Converged e2e fixture geometry (audit §25 queue #3, resolved by §31).
+#
+# The §24/§25-era coarse fixtures (4 mm line, cap 1500, end_criteria 1e-2,
+# all-PML boundaries) truncated on every run and validated plumbing only.
+# §31 validated this 24 mm family's convergence path: boundary_style='msl'
+# (PEC ground face + MUR air) plus the bridge's port-edge trace extension
+# (finding C — essential, §31 f3); the sub-cell trace width is NOT the
+# driver (§31 f5) and neither is the feed-shift magnitude (§31 f4).
+# Measured at this geometry (host py3.14 + vendor bundle, 2026-12-11):
+# converges with no truncation in ~3 s (single run) / ~5 s (2-run sweep),
+# max column Σ|S|² = 1.0556, mean |S11| = 0.2163, mean |S21| = 1.0003
+# (max 1.0047 — the converged lossless line overshoots 1 by ~0.5 %).
+# ---------------------------------------------------------------------------
+_E2E_BOARD = (0, 0, 26, 4)
+_E2E_LINE_START = (1.0, 2.0)
+_E2E_LINE_STOP = (25.0, 2.0)
+_E2E_WIDTH_MM = 0.3        # sub-cell at res 1.0 (§25); §31 f5: not the driver
+_E2E_LENGTH_MM = 24.0
+
+
+def _converged_fixture_project():
+    """The §31-validated 24 mm microstrip fixture (2-port, excite at start).
+
+    Leaves substrate_top_z_mm at its 0 default so the stackup-derived path
+    is exercised (the production UI callers never pass it).
+    """
+    cfg = OpenEMSConfig(
+        fdtd_resolution=1.0,
+        max_freq_ghz=1.0,
+        end_criteria=1e-3,
+        max_timesteps=10_000,
+        boundary_pml_cells=8,
+        boundary_style='msl',
+        dump_fields=True,
+        dump_over_sampling=8,
+    )
+    project = OpenEMSProject(cfg)
+    project.set_stackup(
+        StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]))
+    project.set_board_bounds(*_E2E_BOARD)
+    project.add_ground_plane(3, {3: 0.0})
+    net = TraceNet('MS', [
+        TraceSegment('MS', 3, _E2E_LINE_START, _E2E_LINE_STOP,
+                     _E2E_WIDTH_MM, _E2E_LENGTH_MM),
+    ])
+    project.add_microstrip_trace(net, {3: 0.8})
+    project.add_trace_ports(net, excite_port_at_start=True)
+    return project
+
+
 @pytest.mark.slow
-class TestOpenEMSEndToEndSmokeReal(unittest.TestCase):
+class TestOpenEMSE2EConvergedReal(unittest.TestCase):
+    """Converged end-to-end FDTD run -> physically meaningful Touchstone.
+
+    Rebuilt per audit §25 queue #3 on §31's validated geometry: the run
+    must reach the end criterion (no truncation) and the S-parameters
+    must be physical. Thresholds cite the 2026-12-11 measurement at this
+    geometry (fixture block above).
+    """
+
     def setUp(self):
         if _openems_bindings() is None:
             self.skipTest('openEMS bindings not installed')
 
-    def test_coarse_fdtd_run_produces_touchstone(self):
-        # Mirrors the cycle-4 proven smoke geometry/config exactly, but
-        # leaves substrate_top_z_mm at its 0 default so the stackup-derived
-        # path is exercised (the production UI callers never pass it).
-        cfg = OpenEMSConfig(
-            fdtd_resolution=1.0,
-            max_freq_ghz=1.0,
-            end_criteria=1e-2,
-            max_timesteps=1500,
-            boundary_pml_cells=4,
-            dump_fields=True,
-            dump_over_sampling=8,
-        )
-        project = OpenEMSProject(cfg)
-        project.set_stackup(
-            StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]),
-        )
-        project.set_board_bounds(0, 0, 6, 4)
-        project.add_ground_plane(3, {3: 0.0})
-        net = TraceNet('MS', [
-            TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0), 0.3, 0.8),
-        ])
-        project.add_microstrip_trace(net, {3: 0.8})
-        project.add_trace_ports(net, excite_port_at_start=True)
+    def test_converged_run_produces_physical_touchstone(self):
+        project = _converged_fixture_project()
         with tempfile.TemporaryDirectory(prefix='simsuite_e2e_') as sim_path:
             result = project.run(sim_path=sim_path, timeout=480)
             self.assertTrue(result.success,
                             f'FDTD run failed:\n{result.stderr[-2000:]}')
+            # Convergence (§25/§30/§31): the run must reach the end
+            # criterion — a truncated run keeps an undecayed residual and
+            # its S-parameters are non-physical.
+            self.assertIsNone(
+                result.truncation_warning,
+                f'run truncated:\n{result.truncation_warning}')
             self.assertIsNotNone(result.touchstone_path,
                                  'no Touchstone file produced')
             self.assertTrue(os.path.isfile(result.touchstone_path))
             with open(result.touchstone_path) as fh:
                 head = fh.read(400)
             self.assertIn('# GHz S MA R 50', head)
+            # Physical S-parameters on the uniform line. Touchstone file
+            # order is S11 S21 S12 S22 (response index varies fastest);
+            # parse_touchstone keys entry k as s[(k // n_ports, k % n_ports)],
+            # so S21 = s[(0, 1)]. Measured 2026-12-11: max column Σ|S|²
+            # 1.0556, |S11| mean 0.2163, |S21| mean 1.0003.
+            ts = parse_touchstone(result.touchstone_path)
+            s11 = np.abs(ts.s[(0, 0)])
+            s21 = np.abs(ts.s[(0, 1)])
+            # Passivity: the excited-port energy column cannot exceed
+            # unity by more than numerical noise. NOTE: per-element
+            # |S| <= 1 is NOT asserted — the converged lossless line's
+            # |S21| numerically overshoots 1 by ~0.5 % (measured max
+            # 1.0047); the energy criterion is the column sum. The old
+            # truncated fixture's non-passivity reached Σ|S|² 1.84 (§25).
+            col_sum = (s11 ** 2 + s21 ** 2).max()
+            self.assertLessEqual(
+                col_sum, 1.10,
+                f'passivity violated: max Σ|S|²={col_sum:.4f}')
+            # Uniform-line sanity: 24 mm of lossless line at <= 1 GHz is
+            # ~lambda/6.7 long — most power transits, little reflects.
+            self.assertGreater(
+                s21.mean(), 0.90,
+                f'|S21| mean too low: {s21.mean():.4f}')
+            self.assertLess(
+                s11.mean(), 0.40,
+                f'|S11| mean too high: {s11.mean():.4f}')
 
 
 @pytest.mark.slow
@@ -423,9 +495,10 @@ class TestOpenEMSSMatrixEndToEndReal(unittest.TestCase):
     Cycle-10's run_smatrix() orchestrator was validated with hermetic
     (fake-runner) tests and a scratch script only. This pins it end-to-end:
     one coarse real FDTD run per port, column-shape validation, matrix
-    assembly and the combined N-port Touchstone. Same coarse geometry as
-    the legacy smoke above — add_trace_ports() turns the single trace into
-    a 2-port project, so the sweep is exactly 2 FDTD runs.
+    assembly and the combined N-port Touchstone. Same converged fixture
+    as the single-run test above (§31 geometry) — add_trace_ports() turns
+    the single trace into a 2-port project, so the sweep is exactly 2
+    FDTD runs.
     """
 
     def setUp(self):
@@ -433,27 +506,7 @@ class TestOpenEMSSMatrixEndToEndReal(unittest.TestCase):
             self.skipTest('openEMS bindings not installed')
 
     def _build_two_port_project(self):
-        cfg = OpenEMSConfig(
-            fdtd_resolution=1.0,
-            max_freq_ghz=1.0,
-            end_criteria=1e-2,
-            max_timesteps=1500,
-            boundary_pml_cells=4,
-            dump_fields=True,
-            dump_over_sampling=8,
-        )
-        project = OpenEMSProject(cfg)
-        project.set_stackup(
-            StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]),
-        )
-        project.set_board_bounds(0, 0, 6, 4)
-        project.add_ground_plane(3, {3: 0.0})
-        net = TraceNet('MS', [
-            TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0), 0.3, 0.8),
-        ])
-        project.add_microstrip_trace(net, {3: 0.8})
-        project.add_trace_ports(net, excite_port_at_start=True)
-        return project
+        return _converged_fixture_project()
 
     def test_run_smatrix_full_sweep_real_fdtd(self):
         project = self._build_two_port_project()
@@ -465,6 +518,11 @@ class TestOpenEMSSMatrixEndToEndReal(unittest.TestCase):
                             f'run_smatrix failed:\n{result.stderr[-2000:]}')
             self.assertEqual(result.runs_completed, 2)
             self.assertEqual(result.n_ports, 2)
+            # Convergence (§25/§31): both per-port runs must reach the end
+            # criterion — a truncated run keeps an undecayed residual and
+            # its S-parameters are non-physical.
+            self.assertIsNone(result.truncation_warning,
+                              f'sweep truncated:\n{result.truncation_warning}')
             # Narrow the Optional result fields for the type checker —
             # run_smatrix()'s success branch always populates them.
             assert result.freq_hz is not None
@@ -478,31 +536,52 @@ class TestOpenEMSSMatrixEndToEndReal(unittest.TestCase):
             self.assertTrue(np.iscomplexobj(s_matrix))
 
             mags = np.abs(s_matrix)
-            # Passivity: a passive structure cannot return more than it is
-            # given at any port.  NOTE: this coarse fixture does NOT
-            # converge within its 1500-step budget (truncation fires on
-            # both port runs), and its 4 mm line is short enough that
-            # both MSLPort feed planes land at mid-span (feed_shift =
-            # 2*res = 2 mm) — |S11| and |S21| come out identical and
-            # boundary-configuration dependent (~0.26 under the old
-            # z-PEC demotion, ~0.65 with the clamped real PML, §24).
-            # This test validates the script->run->parse->assemble
-            # plumbing, NOT the physics; a converged fixture (longer
-            # line, larger NrTS) is a queued improvement.
-            self.assertTrue(np.all(mags <= 1.0 + 1e-6),
-                            f'passivity violated: max|S|={mags.max():.6f}')
+            # Bridge convention: s_matrix[k, i, j] written in Touchstone
+            # file order S11 S21 S12 S22 -> S11=(0,0), S21=(0,1),
+            # S12=(1,0), S22=(1,1).  Measured 2026-12-11 at this
+            # geometry: max column Σ|S|² 1.0556, reciprocity error
+            # 2.1e-6, |S11| mean 0.2163, |S21| mean 1.0003.
+            s11 = mags[:, 0, 0]
+            s21 = mags[:, 0, 1]
+            s12 = mags[:, 1, 0]
+            s22 = mags[:, 1, 1]
+            # Passivity: each excitation column's energy sum cannot
+            # exceed unity by more than numerical noise.  NOTE:
+            # per-element |S| <= 1 is NOT asserted — the converged
+            # lossless line's |S21| numerically overshoots 1 by ~0.5 %
+            # (measured max 1.0047); the energy criterion is the column
+            # sum.  The old truncated fixture's non-passivity reached
+            # Σ|S|² 1.84 (§25).
+            col1 = (s11 ** 2 + s21 ** 2).max()
+            col2 = (s12 ** 2 + s22 ** 2).max()
+            self.assertLessEqual(col1, 1.10,
+                                 f'passivity violated: max Σ|S|²={col1:.4f}')
+            self.assertLessEqual(col2, 1.10,
+                                 f'passivity violated: max Σ|S|²={col2:.4f}')
             # The structure must actually do something (not an all-zero
             # degenerate sweep that would trivially satisfy the checks).
-            self.assertGreater(mags[:, 0, 0].mean(), 1e-6,
+            self.assertGreater(s11.mean(), 1e-6,
                                'S11 identically zero — sweep is degenerate')
-            # Reciprocity: S12 == S21 for any passive reciprocal
-            # structure.  Threshold 1e-5 (was 1e-6): the truncated
-            # non-converged runs leave ~7.5e-7 of numerical reciprocity
-            # error under the clamped-PML boundary (1.1e-9 under the
-            # old z-PEC) — too little margin for a plumbing check.
+            # Uniform-line sanity: 24 mm of lossless line at <= 1 GHz is
+            # ~lambda/6.7 long — most power transits, little reflects.
+            self.assertGreater(s21.mean(), 0.90,
+                               f'|S21| mean too low: {s21.mean():.4f}')
+            self.assertLess(s11.mean(), 0.40,
+                            f'|S11| mean too high: {s11.mean():.4f}')
+            # Reciprocity: S21 == S12 for any passive reciprocal
+            # structure — here across TWO independent per-port FDTD
+            # runs; measured error 2.1e-6.  Threshold 1e-5 kept from
+            # the truncated era (~5x margin).
             recip = np.abs(s_matrix[:, 0, 1] - s_matrix[:, 1, 0])
             self.assertLess(recip.max(), 1e-5,
-                            f'reciprocity violated: max|S12-S21|={recip.max():.3e}')
+                            f'reciprocity violated: max|S21-S12|={recip.max():.3e}')
+            # Mirror symmetry: the fixture is symmetric about mid-span
+            # (uniform line, identical port geometry at both ends), so
+            # |S11| == |S22|.  Measured error < 5e-5; 0.01 catches
+            # gross asymmetry (e.g. a mis-placed port-edge extension).
+            sym = np.abs(s11 - s22)
+            self.assertLess(sym.max(), 0.01,
+                            f'symmetry violated: max||S11|-|S22||={sym.max():.3e}')
 
             # Combined Touchstone: right name/format, one line per frequency,
             # and the MA magnitudes round-trip the assembled matrix.
