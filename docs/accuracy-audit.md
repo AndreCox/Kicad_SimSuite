@@ -1652,6 +1652,112 @@ scoped ruff clean. After the fix: battery 357 passed + 2 deselected
 - The live plugin dir (com_simsuite_kicad_plugin) carries the same stale
   string; the next official packaging batch refreshes it (per §29 note).
 
+## 34. Real-FDTD 4-port crosstalk cross-check — the shipped MSLPort 4-port pattern cannot measure propagating crosstalk at tight gaps; the model's absolute NEXT/FEXT stays an engineering estimate (wake #13, 2026-12-11)
+
+**Scope.** The last queued verification item (§12: "openEMS 4-port
+cross-check queued as follow-up"; §22: "remains the tightening path") —
+tighten the analytical crosstalk model's absolute NEXT/FEXT dB values
+(previously engineering estimates against a hand-derived two-mode
+plateau) with a full-wave cross-check.
+
+**Fixture.** `scripts/crosstalk_4port_crosscheck.py` (new, committed
+with this section): symmetric coupled-microstrip pair, W=0.5 mm, gap
+S ∈ {0.5, 1.25, 2.5} mm (g = 1, 2.5, 5), H=0.8 mm, er=4.3, L=20 mm,
+res 0.25 mm, `boundary_style='msl'` (§26/§29 convention), cap 30k
+steps, end_criteria 1e-3; excitation at the AGG near-end port only
+(0.5 GHz Gaussian centre → comparison band 0.2–1.0 GHz).  Two
+measurement variants per gap: the bridge-default interior measurement
+plane (MSLPort `MeasPlaneShift=0.4·seg_len`=8 mm,
+`openems_bridge.py:576-578`) vs an edge-plane override (victim-port
+`MeasPlaneShift`→feed_shift 0.5 mm via deterministic generated-text
+substitution; the shipped bridge is untouched).  Port-edge extensions
+parsed from the generated text: 8.5 mm per end (ground extent + 5 mm
+margin + pad, `openems_bridge.py:291-297`; PML shields the outer
+2.0 mm → 6.5 mm parallel coupling per end).
+
+**The fixture itself is sound.**  All 6 runs converged (S=0.5: 9342
+iterations, 9.8–10.3 s wall, no truncation), mean|S21| = 1.0002–1.0003
+at every gap.  The openEMS "timestep very small" / "max timesteps <
+3× excitation" setup warnings are benign here (energy decays far below
+the cap).
+
+**The victim-port columns are NOT valid crosstalk measurements.**  Four
+independent diagnostics agree (band 0.2–1.0 GHz; S=0.5 unless noted):
+
+1. *Spectral flatness.*  |S31| band-edge ratio (1.0/0.2 GHz) = 0.996
+   (default) / 0.987 (edge); |S41| = 1.013 / 1.038.  The model's NEXT
+   and |FEXT| rise ≈5× across the same band (∝f in the linear regime,
+   L=20 mm < Lsat ≈ 30–150 mm).  A propagating crosstalk replica
+   cannot be flat — and it holds at every gap (measured rises
+   0.97–1.00 vs model 4.98).
+2. *Plane independence.*  Moving the victim measurement plane from the
+   8 mm interior point to the line edge changes |S31| by ≤0.005 dB and
+   |S41| by ≤0.032 dB.  Distributed coupling must be
+   plane-dependent (the edge plane sees 19.5 mm of mainline vs the
+   default's 12 mm → ~1.6× NEXT difference alone).
+3. *NEXT ≈ FEXT.*  |S31| and |S41| agree within 0.02–0.5 dB at all
+   three gaps (−14.74/−14.72, −22.89/−22.83, −34.60/−34.42 dB at
+   0.5 GHz).  The model separates them by 15–25 dB (g=1: Ke=0.133 vs
+   Km=0.188 → negative FEXT; Kb=0.080).
+4. *Implied V/I is garbage.*  Time-domain probe ratios over
+   |I| > 0.3×peak: AGG port 1 = +80.8 Ω, range [80.3, 81.8] — a clean
+   guided wave at a plausible coupled-pair impedance.  VIC port 3 =
+   +478 Ω median, range [−4039, +9097]; port 4 = −112 Ω median, range
+   [−2576, +2261].  A guided wave must satisfy V/I = ±Z₀; the victim
+   "wave" is not a line mode.  (The MSLPort single-mode decomposition
+   — Z_ref from the port's own E/H derivative ratio, vendored
+   `ports.py` — is ill-conditioned at an unexcited port whose field is
+   small and contaminated; diagnostic 4 is its signature.)
+
+Column energy also violates passivity (max Σ|S|² = 1.13 at S=0.5,
+1.07–1.08 at larger gaps).  Unlike §25's truncation-driven
+non-passivity these runs are converged — the excess lives in the
+invalid crosstalk columns.
+
+**Gap scaling corroborates the mechanism.**  |S31| at 0.5 GHz: −14.74 →
+−22.89 → −34.60 dB for g = 1 → 2.5 → 5 (−19.9 dB total) vs model NEXT
+−31.51 → −42.14 → −52.76 dB (−21.2 dB) — matching decay rates, but a
+constant +16.8/+19.2/+18.2 dB offset persists at every gap.  The
+consistent reading: quasi-static mutual (fringing) field pickup at the
+victim probe path dominates.  Mutual/fringing coupling scales like the
+same gap integrals that set Ke/Kb (hence the matching decay), while
+adding a frequency-flat, plane-independent, port-symmetric component
+≈18 dB above the true propagating crosstalk.  The model is NOT
+falsified — the fixture cannot resolve what the model predicts at
+g ≤ 5.
+
+**§22 falsifiable prediction: open, not confirmed, not falsified.**  The
+recorded prediction (|S41|/plateau ≈ 1; |S41|/code ≈ 0.50–0.67 from the
+×2 Va-reference × ~1.12 Ke-vs-Ke' decomposition) is untested: the
+measured ratios (|S41|/plateau median 27–51, |S41|/code median 11–33)
+come from invalid measurements and carry no information about the
+model.
+
+**Verdict.**  The analytical model's absolute NEXT/FEXT values remain
+engineering estimates (§12/§22 language stands).  Product-level
+limitation to flag: the shipped bridge 4-port pattern
+(`add_trace_ports` across multiple nets) inherits this invalidity in
+its crosstalk columns at tight spacing — single-line 2-port results are
+unaffected (the AGG port is clean per diagnostic 4), but S31/S41-type
+columns from tightly coupled net pairs are not crosstalk measurements.
+
+**Path forward (documented, not executed — main-session territory).**
+(a) Field-dump extraction: `dump_fields=True` + E-field integration
+along the victim line away from the port-probe region (no
+single-mode decomposition at the victim port).  (b) Much larger gaps
+(g ≥ 10) where fringing ≪ propagating crosstalk — untested whether the
+~18 dB offset closes.  (c) Even/odd-mode port convention
+(mode-decomposed port voltages) — the textbook coupled-line
+measurement.  (d) Benchmark against published coupled-microstrip
+crosstalk data (literature VNA measurements) instead of a self-built
+fixture.
+
+**Battery + tooling.**  Battery at HEAD: 357 passed + 2 deselected
+(repo .venv, DISPLAY=:99, 29.1 s).  Script fix during this wake: the
+`_parse_openems_iterations` call passed the run directory instead of
+`openEMS_stats.txt` (steps reported null; convergence itself unaffected
+— the truncation flag is the operative signal).
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
