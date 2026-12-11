@@ -516,7 +516,7 @@ wheels = [
 
 [[package]]
 name = "kicad-simsuite"
-version = "0.4.3"
+version = "0.4.10"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },
