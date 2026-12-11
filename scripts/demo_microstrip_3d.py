@@ -13,7 +13,8 @@ figures into <work-dir>/renders/:
 
 Geometry: 4 mm x 0.8 mm microstrip at z=0.8 on 0.8 mm FR4-ish substrate
 (er=4.3), ground at z=0, 0.2 mm FDTD cells, 0.5 GHz Gaussian excitation,
-8-cell PML, HDF5 field dumps.
+'msl' boundary style (x/y PML, PEC ground face, MUR air face — audit
+§26), HDF5 field dumps.
 
 Requires the openEMS Python bindings plus h5py/vtk/matplotlib. Skips
 cleanly with a message when the bindings are unavailable
@@ -60,24 +61,23 @@ def main(argv=None) -> int:
         fdtd_resolution=0.2,
         max_freq_ghz=1.0,          # excitation center = 0.5 GHz
         end_criteria=1e-3,
-        max_timesteps=40000,  # Since audit §24's PML clamp this all-PML
-                              # default STAGNATES on this 1.0 mm air-gap
-                              # fixture (§26: −6.16 dB plateau, cap hit —
-                              # the truncation warning fires and the
-                              # S-matrix is plumbing-only until a
-                              # boundary-style option lands). MUR/PEC
-                              # walls converge at 11.7–13k steps. The
-                              # decay tail does NOT shrink with finer
-                              # meshes either way — refining below
-                              # ~0.15 mm needs a larger cap.
-        boundary_pml_cells=8,  # The bridge clamps the budget per
-                               # direction to (mesh lines - 3) // 2 (§24).
-                               # On this stackup the clamped z-PML bottom
-                               # layer coincides exactly with the 0.8 mm
-                               # substrate and stagnates (§26); a PEC lid
-                               # over the shallow air gap biases Z0 by
-                               # −17 % (§16/§26). Walls over the air gap
-                               # give Z0 within −1…+3 % of closed form.
+        max_timesteps=40000,  # msl boundary style converges at ~11.7k
+                              # steps (§26 wake #18); the all-PML default
+                              # STAGNATES on this 1.0 mm air-gap fixture
+                              # (−6.16 dB plateau, cap hit). The decay
+                              # tail does NOT shrink with finer meshes —
+                              # refining below ~0.15 mm needs a larger cap.
+        boundary_pml_cells=8,  # x/y PML budget, clamped per direction to
+                               # (mesh lines - 3) // 2 (§24).
+        boundary_style='msl',  # openEMS tutorial convention: PML on x/y,
+                               # PEC on the ground face (z-lo), MUR on the
+                               # air face (z-hi). Face-isolation probes
+                               # (§26 wake #18): PML on the ground face
+                               # stagnates depth-independently (PML_1 and
+                               # PML_4 alike); PEC ground face converges
+                               # with Z0 within −1 % of closed form, while
+                               # a PEC lid over the shallow air gap biases
+                               # Z0 by −17 % (§16/§26).
         dump_fields=True,
         dump_file_type='hdf5',
         dump_over_sampling=8,      # 8 snapshots per excitation period
@@ -95,6 +95,8 @@ def main(argv=None) -> int:
     t0 = time.time()
     result = project.run(sim_path=sim_dir, timeout=900)
     print(f'FDTD: success={result.success}  ({time.time() - t0:.1f}s)')
+    for w in result.warnings:
+        print('NOTE:', w)
     print(f'touchstone: {result.touchstone_path}')
     if not result.success:
         print('STDERR tail:\n', result.stderr[-3000:])

@@ -21,6 +21,15 @@ class OpenEMSConfig:
     fdtd_resolution: float = 0.5
     max_freq_ghz: float = 10.0
     boundary_pml_cells: int = 8
+    # Boundary-face style. "pml_all" (default): PML on all six faces with
+    # the per-direction budget clamp (§24). "msl": the openEMS tutorial
+    # convention for microstrip/panel geometries — PML on x/y (clamped),
+    # PEC on the ground face (z-lo), MUR on the air face (z-hi). PML on
+    # the ground face stagnates depth-independently on MSL fixtures
+    # (audit §26 wake #18: PEC-at-PML-face pins a residual); z-hi PML
+    # converges but biases Z0 +8 % vs the MUR lid (-1 %). Assumes the
+    # reference ground sits at the bottom copper plane (§23 z-map).
+    boundary_style: str = "pml_all"
     end_criteria: float = 1e-4
     max_timesteps: int = 100000
     dump_fields: bool = True
@@ -670,9 +679,13 @@ class OpenEMSProject:
         n_base_z_script = max(5, int(float(f'{z_mesh_top:.3f}') / res_s + 2))
         n_lines_z = n_base_z_script + len(extra_z) + n_air
         _req = cfg.boundary_pml_cells
+        style = cfg.boundary_style
+        if style not in ('pml_all', 'msl'):
+            raise ValueError(
+                f'unknown boundary_style {style!r} '
+                f'(expected "pml_all" or "msl")')
         budgets: dict[str, int] = {}
-        for _dir_name, _n_lines in (('x', n_lines_x), ('y', n_lines_y),
-                                    ('z', n_lines_z)):
+        for _dir_name, _n_lines in (('x', n_lines_x), ('y', n_lines_y)):
             _b = _pml_budget_for_lines(_req, _n_lines)
             budgets[_dir_name] = _b
             if _b < _req:
@@ -683,8 +696,33 @@ class OpenEMSProject:
                 if note not in self._setup_warnings:
                     self._setup_warnings.append(note)
                 _w(f'# NOTE: {note}')
-        bc = ([f'PML_{budgets["x"]}'] * 2 + [f'PML_{budgets["y"]}'] * 2
-              + [f'PML_{budgets["z"]}'] * 2)
+        if style == 'msl':
+            # Tutorial convention (audit §26): PEC on the ground face, MUR
+            # on the air face. z-PML at the ground face stagnates
+            # depth-independently (a PEC conductor coincident with the PML
+            # start pins a time-constant residual); z-hi PML converges but
+            # biases Z0 +8 % vs the MUR lid (-1 %).
+            bc = ([f'PML_{budgets["x"]}'] * 2 + [f'PML_{budgets["y"]}'] * 2
+                  + ['PEC', 'MUR'])
+            note = ("boundary_style='msl': PEC on the ground face (z-lo), "
+                    'MUR on the air face (z-hi) -- openEMS tutorial '
+                    'convention for microstrip/panel geometries (audit §26)')
+            if note not in self._setup_warnings:
+                self._setup_warnings.append(note)
+            _w(f'# NOTE: {note}')
+        else:
+            _b = _pml_budget_for_lines(_req, n_lines_z)
+            budgets['z'] = _b
+            if _b < _req:
+                note = (f'PML budget for z: requested {_req} cells, '
+                        f'mesh honors {_b} ({n_lines_z} z mesh lines '
+                        f'-- openEMS demotes to PEC when 2*(budget+1) >= '
+                        f'line count)')
+                if note not in self._setup_warnings:
+                    self._setup_warnings.append(note)
+                _w(f'# NOTE: {note}')
+            bc = ([f'PML_{budgets["x"]}'] * 2 + [f'PML_{budgets["y"]}'] * 2
+                  + [f'PML_{budgets["z"]}'] * 2)
         _w(f'FDTD.SetBoundaryCond({bc!r})')
         _w('')
         _w('# ----- Run -----')

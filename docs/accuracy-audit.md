@@ -1209,6 +1209,13 @@ evidence 5), so substrate-in-PML alone is not sufficient; candidates are
 the source sheet spanning the full substrate height adjacent to the z-PML,
 or the PML profile across the dielectric/air interface inside the layer.
 
+*Refinement (wake #18, §27):* the "coincides EXACTLY with the substrate"
+sub-hypothesis is wrong — a 1-cell ground-face PML (PML_1) stagnates just
+the same (−5.88 dB plateau vs −6.43 dB for PML_4). The driver is the PML
+start coinciding with the PEC ground conductor at z = 0, depth-
+independently; PEC on that face converges regardless of the z-hi
+treatment.
+
 **Verdict correction.** §16 finding 1 is superseded: the deviation was
 boundary-loading, not structural mesh error. FDTD Z0 on the demo line is
 accurate to a few percent with absorbing top faces. "Quote closed-form
@@ -1225,7 +1232,8 @@ tutorial pattern (PML along the propagation direction, walls on the
 sides/top — the tutorial's own BC) avoids BOTH failure modes on this
 geometry and is the natural default candidate for port-based demos.
 Queued: (1) boundary-style option on the bridge (propagation-direction
-PML + walls, or explicit per-face control); (2) resolve the z-PML
+PML + walls, or explicit per-face control) — **implemented in §27** as
+`boundary_style='msl'`; (2) resolve the z-PML
 stagnation mechanism above; (3) only then decide panel/demo defaults.
 The demo script's stale "~15k steps suffice" / PML_8 guidance comments are
 corrected in this iteration to state the current behavior.
@@ -1234,6 +1242,58 @@ corrected in this iteration to state the current behavior.
 run (openEMS kept running after the wrapper died — found via
 `pgrep -x openEMS`, killed). Long sweeps belong in background jobs or
 with per-run caps sized to the foreground budget.
+
+## 27. Boundary-face isolation + `boundary_style` option (wake #18, 2026-12-10) — the demo-line stagnation is ground-face PML, depth-independent; tutorial-style walls shipped as a bridge option
+
+**Face-isolation probe (demo line, res 0.2, x/y PML_8, cap 60k).** §26's
+isolation matrix varied z-lo and z-hi together (PEC/PEC vs PEC/MUR vs
+PML_4/PML_4). Wake #18 separated the two z faces:
+
+| z-lo (ground face) | z-hi (air face) | outcome | steps | energy floor | Z_dc |
+| PML_4 | PEC | truncates | 60,000 (cap) | −6.43 dB | 119.85 Ω |
+| PML_1 | PML_4 | truncates | 60,000 (cap) | −5.88 dB | 135.49 Ω |
+| PEC | PML_4 | converges | 11,682 | −11.65 dB | 77.24 Ω |
+
+The driver is the **ground face**: PML there stagnates at any budget
+(PML_1 and PML_4 alike), while PEC there converges regardless of the z-hi
+treatment. This refines §26's mechanism hypothesis — the "clamped z-PML_4
+layer coincides EXACTLY with the 0.8 mm substrate" story is wrong (a
+1-cell PML stagnates just the same). What matters is the PML start
+coinciding with the PEC ground conductor at z = 0; the tutorial's own BC
+puts PEC on exactly that face. The cell-level mechanism (stretched
+coordinates over a coincident PEC sheet) is not proven — labelled
+hypothesis.
+
+**Why z-hi PML_4 reads +8 % Z_dc (77.24 Ω) while z-hi MUR reads −1 %
+(70.78 Ω).** Both converge; the air-face treatment shifts the quasi-DC
+extraction by ~8 %. Not chased further here — the tutorial convention
+(MUR over air) is the validated, more accurate choice on this fixture,
+and §26's refinement table already pinned MUR-lid accuracy at −1…+3 %.
+
+**Shipped: `OpenEMSConfig.boundary_style`.** `"pml_all"` (default —
+behavior and §24 clamp unchanged) or `"msl"`: PML on x/y (clamped per
+§24), PEC on the ground face (z-lo), MUR on the air face (z-hi) — the
+openEMS tutorial convention. Unknown styles raise `ValueError`; the
+style emits a setup note that `run()`/`run_smatrix()` surface (no
+silent behavior change). Assumes the reference ground sits at the bottom
+copper plane (§23 z-map) — true for every current panel path.
+
+**Validation (demo fixture, shipped bridge, real FDTD).**
+`scripts/demo_microstrip_3d.py` adopts `boundary_style='msl'`:
+success in 8.9 s (~11.7k steps), quasi-DC Z0 = 70.78 Ω (−1.0 % vs the
+71.5 Ω closed form; exact match with §26's MUR-lid row), |S21| ≈ 0.9993
+at DC, reciprocity max |S21 − S12| = 0 exactly, max |S21| = 1.0009
+(0.09 % overshoot at the 0.966 GHz band edge with end_criteria 1e-3 —
+converged-run numerics, vs the 2.4 % non-passivity of the §25 truncated
+fixture). Tests: `TestBoundaryStyle` (4 cases: BC list + note count,
+x/y clamp interaction, unknown-style raise, run() warning wiring);
+suite 356 passed.
+
+**Not fixed by this.** The 24 mm fixture family (§25) stagnates under
+EVERY boundary config including z-lo PEC — its residual is
+source/mesh-aligned, not boundary-driven. The msl style does not rescue
+it; the §25 queued items (port-geometry validation, converged e2e
+fixtures) stand.
 
 ## Sources
 

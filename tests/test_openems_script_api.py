@@ -1024,5 +1024,75 @@ class TestPMLBudgetClamp(unittest.TestCase):
         self.assertIn('PML budget for z', result.warnings[0])
 
 
+class TestBoundaryStyle(unittest.TestCase):
+    """boundary_style option (audit §26 wake #18).
+
+    Face-isolation probes on the demo line showed the all-PML stagnation
+    is driven by the GROUND face: z-lo PML stagnates depth-independently
+    (PML_1 and PML_4 alike, -5.9/-6.4 dB plateaus), while z-lo PEC
+    converges regardless of the z-hi treatment. The 'msl' style emits
+    the openEMS tutorial convention -- PML on x/y (still clamped per
+    §24), PEC on the ground face (z-lo), MUR on the air face (z-hi) --
+    which converges at ~11.7k steps with Z0 within -1 % of closed form.
+    """
+
+    _bc = staticmethod(TestPMLBudgetClamp._bc)
+
+    def _panel_project(self, **cfg_kw):
+        return TestPMLBudgetClamp._panel_project(
+            TestPMLBudgetClamp(), **cfg_kw)
+
+    def test_msl_style_pec_ground_mur_air(self):
+        project = self._panel_project(boundary_style='msl')
+        script = project.generate_script('/tmp/x')
+        # Panel fixture: x 65 / y 53 lines honor PML_8; z faces are the
+        # tutorial walls, so no z clamp note -- exactly the style note.
+        self.assertEqual(self._bc(script),
+                         ['PML_8', 'PML_8', 'PML_8', 'PML_8',
+                          'PEC', 'MUR'])
+        self.assertEqual(len(project._setup_warnings), 1)
+        self.assertIn("boundary_style='msl'", project._setup_warnings[0])
+        self.assertIn('PEC on the ground face', project._setup_warnings[0])
+
+    def test_msl_style_still_clamps_x_y(self):
+        # The slow-e2e fixture (x 37 / y 35 / z 9 lines) requesting 20:
+        # x honors 17, y honors 16 -> both clamp notes + the style note.
+        net = TraceNet('MS', [
+            TraceSegment('MS', 3, (1.0, 2.0), (5.0, 2.0), 0.3, 0.8),
+        ])
+        project = OpenEMSProject(OpenEMSConfig(
+            fdtd_resolution=1.0, boundary_pml_cells=20,
+            boundary_style='msl'))
+        project.set_stackup(
+            StackupBuild(layers=[DielectricLayer(thickness_mm=0.8, er=4.3)]))
+        project.set_board_bounds(0, 0, 6, 4)
+        project.add_ground_plane(3, {3: 0.0})
+        project.add_microstrip_trace(net, {3: 0.8})
+        project.add_trace_ports(net, excite_port_at_start=True)
+        script = project.generate_script('/tmp/x')
+        self.assertEqual(self._bc(script),
+                         ['PML_17', 'PML_17', 'PML_16', 'PML_16',
+                          'PEC', 'MUR'])
+        self.assertEqual(len(project._setup_warnings), 3)
+
+    def test_unknown_style_raises(self):
+        project = self._panel_project(boundary_style='turbo')
+        with self.assertRaises(ValueError):
+            project.generate_script('/tmp/x')
+
+    def test_run_surfaces_msl_note(self):
+        # run() wiring (hermetic fake runner): the style note reaches
+        # result.warnings without executing openEMS.
+        project = self._panel_project(boundary_style='msl')
+        with tempfile.TemporaryDirectory(prefix='wake18_bc_') as d:
+            with open(os.path.join(d, 'port.s2p'), 'w') as fh:
+                fh.write('# GHz S MA R 50\n')
+            project._run_script = lambda script, python_bin, timeout: (0, '', '')
+            result = project.run(sim_path=d, timeout=10)
+        self.assertTrue(result.success)
+        self.assertEqual(len(result.warnings), 1)
+        self.assertIn("boundary_style='msl'", result.warnings[0])
+
+
 if __name__ == '__main__':
     unittest.main()
