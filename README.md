@@ -224,8 +224,19 @@ Manager → Install from File…**. The package registers a "KiCad SimSuite"
 action in the PCB editor (Tools → External Plugins, plus an optional
 toolbar button; KiCad 9/10); board data is read over KiCad's IPC API —
 enable it under **Preferences → Preferences… → Plugins** ("Enable KiCad
-API"), then restart KiCad. Rebuild the zip with
-`python scripts/make_pcm_package.py --include-vendor --python <venv311>`.
+API"), then restart KiCad.
+
+**System requirements:** 64-bit Linux with glibc ≥ 2.43 (the bundled
+openEMS binaries inherit the build host's glibc — on older distros the
+plugin still loads and Power Integrity works, but the EM/S-parameter FDTD
+features report openEMS unavailable), KiCad 9 or 10, and network access
+on first run (missing Python dependencies are installed automatically
+into a local cache; h5py is offered point-of-use from the EM panel).
+
+Rebuild the zip with `python scripts/make_pcm_package.py` — the vendor
+openEMS bundle is included by default; `--python <exe>` targets that
+interpreter's ABI for the fresh native build (other bundled ABIs are
+kept, so one zip serves CPython 3.11/3.12/3.14).
 
 ## Solver
 
