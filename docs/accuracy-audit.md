@@ -1287,7 +1287,9 @@ at DC, reciprocity max |S21 − S12| = 0 exactly, max |S21| = 1.0009
 converged-run numerics, vs the 2.4 % non-passivity of the §25 truncated
 fixture). Tests: `TestBoundaryStyle` (4 cases: BC list + note count,
 x/y clamp interaction, unknown-style raise, run() warning wiring);
-suite 356 passed.
+suite 355 passed (correction at 76678a1: re-measured 355 passed + 2
+deselected with DISPLAY, 354 passed + 1 skipped without — the earlier
+'356' was a miscount; README's '355 tests' convention = selected count).
 
 **Not fixed by this.** The 24 mm fixture family (§25) stagnates under
 EVERY boundary config including z-lo PEC — its residual is
