@@ -1406,6 +1406,95 @@ standalone binary on PATH); wx smoke PASS on host python3.14
 (SIPanel/PIPanel construct). Live plugin-dir UI files resynced in the
 same batch.
 
+## 30. Ground-face-PML stagnation mechanism (wake #9, 2026-12-10) — the §27 "coincident PEC sheet" sub-hypothesis is refuted; the driver is the ground-face PML itself; the residual pins at the source sheet plane
+
+**Scope.** Queue item 1 (§26/§27): the cell-level mechanism of the
+demo-line stagnation mode. Method: script surgery against the shipped
+bridge + late-time field dumps on the demo_microstrip_3d geometry
+(res 0.2 mm, x/y PML_8, z budget clamped to 4, cap 40k, end_criteria
+1e-3). Reproduction script: `scripts/gndface_pml_study.py` (cases
+e1/e2/e3/e4/e6/cmp; JSON results, per-case work dirs).
+
+**Baseline reproduction (e1).** `pml_all`: truncation at the 40k cap,
+energy floor 2.44e-13 (−6.22 dB) flat across the last dumps, |S11|
+0.817, |S21| 0.965, max Σ|S|² 1.611 — matches §26/§27.
+
+**Separation series — coincidence hypothesis refuted (e2/e3).** The
+domain z-lo face was moved 1/3 res-cells BELOW the ground PEC sheet
+(extra negative-z mesh lines; the sheet stays at z=0, air in between):
+
+| case | PEC↔PML-face gap | energy floor | character | max Σ\|S\|² |
+|------|------------------|--------------|-----------|------------|
+| e1 | 0 (coincident) | −6.22 dB | flat | 1.611 |
+| e3 | 1 cell (0.2 mm) | −6.24 → −6.06 dB | slowly rising | 1.411 |
+| e2 | 3 cells (0.6 mm) | −6.10 → −5.79 dB | slowly rising | 1.348 |
+
+All three truncate. §27's refinement ("the driver is the PML start
+coinciding with the PEC ground conductor at z=0") is wrong as a
+mechanism: separating the PML face from the sheet shifts the floor
+slightly and changes its time character (flat → slowly rising) but
+never removes the stagnation. The driver is the presence of PML on
+the ground face ITSELF — PEC on that face converges regardless
+(§27 face-isolation row 3; `msl` style end-to-end §27/§28).
+
+**Extension test (e6).** The bridge-invented port-edge metal
+extension (§28 finding C) removed from the stagnating geometry (the
+two port-edge boxes dropped; the 1..5 track kept): still stagnates
+(floor −6.24 → −6.02 dB, truncation). The extension is not a
+contributor to THIS mode; its role in the §25 fixture family's mode 1
+stays untested.
+
+**Residual localisation (e4 vs cmp).** Last TD snapshot (t = 15 ns),
+region-wise Σ|E|²:
+- Stagnating run (e4): total 9.35e5. Feed-plane bin x[1.4, 1.8) =
+  **75.3 %** (max |E|² 7.6e4 → |E|max ≈ 276 V/m); behind-feed
+  x[0.8, 1.4) = 17.4 %. z-profile in the port window: z[0.6, 0.8) =
+  55.2 %, z[0.4, 0.6) = 37.6 % — upper substrate near the trace
+  plane; ground band z[0, 0.2) ≈ **0.0 %**; air gap 3.0 %.
+- Converged `msl` comparison (cmp): total 1.46 — **6.4e5 × smaller** —
+  max |E|² 1.2e-3, bands uniform at 2-4 %. The localisation method
+  demonstrably sees a decayed field.
+
+The residual is pinned at the EXCITATION SOURCE SHEET PLANE (feed
+plane x ≈ 1.4 = port edge + feed_shift 0.4, mesh-snapped per §28
+finding A), inside the upper substrate — not at the ground band, not
+at the PML face. Same residual-location family as the §25 24 mm
+fixture's mode 1 (source box, time-constant), but configuration-
+dependent here (converges with a PEC ground face), while the §25
+family stagnates under every boundary config.
+
+**Open: the PML interior.** Dump boxes cannot image below the
+interior grid — extending the dump box to z = −1.0 changed nothing
+(openEMS clips the dump to the interior mesh; grid stayed
+(101, 91, 11)). Whether residual energy also sits inside the PML
+layer is unresolved with this method.
+
+**Mechanism (labelled hypothesis, not proven).** The ground-face PML
+mis-handles the MSLPort source's reactive/evanescent near field: the
+source sheet (z 0 → 0.8) terminates on the ground sheet, and the
+half-space below becomes a stretched-coordinate absorber instead of
+PEC-shielded; the source-plane near-field residual never drains and
+pins. Consistent with the PML fringe-field instability class the
+openEMS documentation itself notes (source 8). Cell-level confirmation
+would need a white-box study of the vendored UPML operator — outside
+black-box FDTD runs.
+
+**Product consequence.** None new. The `msl` style (PEC ground face)
+remains the validated workaround for this family, and the §29 panel
+decision stands on the same evidence with a sharpened mechanism: the
+panel rationale ("ground at z=0 → every `pml_all` run sits in the
+stagnation mode") is unchanged because the driver is the face PML,
+not the coincidence. The bridge's two mechanism comments (OpenEMSConfig
+docstring; `msl` branch) were corrected in this commit — they carried
+the now-refuted "PEC coincident with the PML start" parenthetical.
+
+**Verification (this iteration).** `scripts/gndface_pml_study.py --cases e3`
+smoke reproduces the probe numbers exactly (floor 4.34 → 4.52e-13,
+max Σ|S|² 1.411); battery 355 passed + 2 deselected at 5c75bec
+(`-m "not slow"`, DISPLAY=:99); scoped ruff clean on the committed
+tree (the two RUF hits seen mid-run were in UNTRACKED parallel-work
+files — `scripts/_vendor_lowfloor_*` — not committed code).
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note

@@ -26,7 +26,8 @@ class OpenEMSConfig:
     # convention for microstrip/panel geometries — PML on x/y (clamped),
     # PEC on the ground face (z-lo), MUR on the air face (z-hi). PML on
     # the ground face stagnates depth-independently on MSL fixtures
-    # (audit §26 wake #18: PEC-at-PML-face pins a residual); z-hi PML
+    # (audit §26/§30: separating it from a coincident PEC sheet does not
+    # cure it; the residual pins at the source sheet plane); z-hi PML
     # converges but biases Z0 +8 % vs the MUR lid (-1 %). Assumes the
     # reference ground sits at the bottom copper plane (§23 z-map).
     boundary_style: str = "pml_all"
@@ -699,9 +700,11 @@ class OpenEMSProject:
         if style == 'msl':
             # Tutorial convention (audit §26): PEC on the ground face, MUR
             # on the air face. z-PML at the ground face stagnates
-            # depth-independently (a PEC conductor coincident with the PML
-            # start pins a time-constant residual); z-hi PML converges but
-            # biases Z0 +8 % vs the MUR lid (-1 %).
+            # depth-independently (§30: a 1-3 cell separation from a
+            # coincident PEC sheet does not cure it — the driver is the
+            # face PML itself; the residual pins at the source sheet
+            # plane); z-hi PML converges but biases Z0 +8 % vs the MUR
+            # lid (-1 %).
             bc = ([f'PML_{budgets["x"]}'] * 2 + [f'PML_{budgets["y"]}'] * 2
                   + ['PEC', 'MUR'])
             note = ("boundary_style='msl': PEC on the ground face (z-lo), "
