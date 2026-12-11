@@ -242,6 +242,29 @@ def main() -> None:
             ignore=ignore_filter,
         )
 
+        # ── 3a. Stamp the package version into simsuite/__init__.py ────────
+        # kicad_plugin.Run() logs simsuite.__version__ into the KiCad plugin
+        # console, and copytree takes the repo string verbatim — a release
+        # that forgets the manual bump ships a wrong version string (the
+        # v0.4.11/v0.4.12 zips carried "0.4.10"; audit §33). Same
+        # single-source-of-truth logic as the metadata.json stamp above:
+        # pyproject (or --version) is authoritative.
+        init_path = plugin_pkg / "__init__.py"
+        init_text = init_path.read_text()
+        stamped_text, n_sub = re.subn(
+            r'^__version__\s*=\s*"[^"]*"',
+            f'__version__ = "{version}"',
+            init_text,
+            count=1,
+            flags=re.M,
+        )
+        if n_sub != 1:
+            raise RuntimeError(
+                "could not stamp __version__ into simsuite/__init__.py"
+            )
+        init_path.write_text(stamped_text)
+        print(f'[packager] Stamped __version__ = "{version}" -> plugins/simsuite/__init__.py')
+
         # ── 3b. PCM entry shim (plugins/__init__.py) ───────────────────────
         # KiCad imports the PCM-managed folder (3rdparty/plugins/<id>/) as a
         # Python package.  The shim (generated from scripts/pcm_entrypoint.py)

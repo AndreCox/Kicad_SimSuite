@@ -33,6 +33,10 @@ simsuite/vendor/openems/share/
 !simsuite/vendor/openems/.keep
 !simsuite/vendor/openems/README.md
 
+# Vendor backup trees (e.g. openems.fc44.bak — pre-bundle reference builds
+# kept locally for glibc-floor comparison; never packaged, never committed)
+simsuite/vendor/*.bak/
+
 # Simulation output
 /tmp/simsuite_openems*
 

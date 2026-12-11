@@ -1611,6 +1611,47 @@ same edit).
 assert physics (convergence + passivity + reciprocity + symmetry +
 line sanity) instead of documenting their own truncation.
 
+## 33. Release version-string drift — `simsuite.__version__` missed by the v0.4.11/v0.4.12 releases; packager now stamps it + repo guard test (wake #12, 2026-12-11)
+
+**Finding (published-artifact check).** The v0.4.11 and v0.4.12 release
+commits bumped `pyproject.toml`, `metadata.json` and `uv.lock` but not
+`simsuite/__init__.py` (`__version__` last touched by the v0.4.10 release
+commit 3118101). The string is user-visible: `kicad_plugin.Run()` logs
+`SimSuite v%s` with `simsuite.__version__` into the KiCad plugin console.
+Downloaded published zips confirm the drift shipped:
+`kicad-simsuite-0.4.11.zip` and `kicad-simsuite-0.4.12.zip` each carry
+metadata.json + entry shim at the release version, but
+`plugins/simsuite/__init__.py` still at `"0.4.10"`.
+
+**Root cause.** `make_pcm_package.py` stamps metadata.json (versions[0])
+and the PCM entry shim (`@VERSION@`) from pyproject at build time, but
+`simsuite/` is copied verbatim by `shutil.copytree` — the package's own
+`__version__` relied on manual release bumps, and two releases missed it.
+
+**Fix (three layers).**
+1. `simsuite/__init__.py` bumped to `"0.4.12"` (repo tree accurate now).
+2. Packager section 3a: after copytree, the copied
+   `plugins/simsuite/__init__.py` is stamped with the packaged version
+   (pyproject or `--version`) — same single-source-of-truth logic as the
+   existing metadata.json stamp. Verified by a `--skip-cpp` smoke build
+   with an override version: the zip carries the stamped string.
+3. New `tests/test_version_consistency.py`: pyproject == metadata.json
+   versions[0] == `simsuite.__version__` — drift can no longer be
+   committed (the battery catches it).
+
+**Verification (this iteration).** Baseline re-verification of 5132322
+(§32) before the fix: battery 355 passed + 2 deselected (repo .venv,
+DISPLAY=:99), slow e2e 2 passed in 7.96 s (host py3.14 + vendor bundle),
+scoped ruff clean. After the fix: battery 357 passed + 2 deselected
+(the two guard tests), packager smoke build stamps correctly, ruff clean.
+
+**Residual (main-session / user territory, not loop-actionable).**
+- The two published release assets (v0.4.11/v0.4.12 zips) still carry the
+  stale string; a rebuilt asset or the next release supersedes them.
+  Re-publishing release assets is user-visible — main-session decision.
+- The live plugin dir (com_simsuite_kicad_plugin) carries the same stale
+  string; the next official packaging batch refreshes it (per §29 note).
+
 ## Sources
 
 1. Keysight, *Time Domain Analysis Using a Network Analyzer*, app note
