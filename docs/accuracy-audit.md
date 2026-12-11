@@ -14,7 +14,7 @@ Verdict summary:
 | S-parameter TDR + group delay | **Accurate**, matches vendor guidance | — |
 | Eye diagram — convolution method | **Accurate** (standard PRBS⊛S21 approach) | — |
 | Eye diagram — metric definitions | **Accurate** — 3σ + BER-referenced heights added, display metrics relabelled (§13) | Medium → fixed |
-| openEMS FDTD setup | Sound; demo-line Z0 mesh study done (§4/§16) — FDTD Z0 structurally ~14 % below closed-form, quote closed-form; truncation + stderr pathologies now surfaced | Low |
+| openEMS FDTD setup | Sound; demo-line Z0 mesh study (§4/§16) — structural-deviation verdict superseded by §26–§27 (PEC-lid artifact; absorbing-top Z0 −1…+3 %); `msl` boundary default validated end-to-end at −1.0 % (§28) and adopted by the panel paths (§29); truncation + stderr pathologies surfaced | Low |
 | Crosstalk analytical model | **Accurate** — rewritten on H-J + Simonovich (§12) | High → fixed |
 | B-field / current-sensor analytics | **Accurate** — closed-form finite-wire Biot-Savart (§6, fixed in `7d0b300`) | Critical → fixed |
 | Hall-output estimate | **Accurate** — physical V_H = I_bias·B_axis/(n·e·t), orientation-projected (§14) | Medium → fixed |
@@ -1353,6 +1353,58 @@ fixture stagnation but are unvalidated; the fixture still needs §25's
 traveling-wave-separation validation and a converged e2e rebuild. The
 panel boundary-style default decision (queue item 3) is untouched. No
 code changed this iteration.
+
+## 29. Panel paths adopt `boundary_style='msl'` (main session, 2026-12-10) — user-delegated option B; ground-face-PML stagnation (§26/§27) applies to the panel geometries; bridge default stays `pml_all`
+
+Decision. Wake #7 seeded three options for the panel FDTD boundary default
+(A keep `pml_all`, B switch the panel paths to `msl`, C per-geometry
+auto-select); the user delegated the call. B chosen on the verified
+evidence: §26 established that shallow-air lines stagnate ONLY when the
+ground face (z-lo) is PML, depth-independently, while PEC on that face
+converges regardless of the z-hi treatment — and the panel stackup puts
+the bottom copper (ground) at z=0 (§23 layer mapping), so every panel
+FDTD run under the `pml_all` default sits exactly in the stagnation mode
+(energy plateau → truncation → unquotable S-parameters, §24 honesty
+rule). The `msl` style (PML x/y + PEC ground + MUR air — openEMS tutorial
+convention) is the validated alternative: demo line end-to-end at HEAD,
+Z0 70.78 Ω (−1.0 % vs the 71.5 Ω closed form), no truncation warning,
+~11.7k steps (§27 face isolation; §28 end-to-end re-verification).
+
+Why not C. The panels build one geometry family (shallow-air,
+microstrip-like, ground at z=0), so auto-select would add a decision
+layer on top of an already-deterministic rule. The per-face BC matrix
+isolation (§26 method) is the tool for any NEW family that misbehaves —
+when one appears, not before.
+
+Changed (3 call sites; no bridge change):
+- `simsuite/ui/em_sim_panel.py` — full-FDTD EM panel path.
+- `simsuite/ui/si_panel.py` ×2 — SI trace-impedance and S-parameter paths.
+
+Deliberately unchanged:
+- `OpenEMSConfig.boundary_style` default stays `'pml_all'` — the bridge
+  keeps its conservative library default; the decision is scoped to the
+  panel paths that know their ground sits at z=0.
+- Research scripts: `demo_microstrip_3d.py` already ships `msl`;
+  `z0_mesh_convergence.py` reproduces the §26 comparisons and keeps its
+  historical configuration. `build/lib/` artifacts are stale by nature;
+  the next packaging batch regenerates them.
+- The verdict-summary table's openEMS row was refreshed in the same
+  commit — it still carried the pre-§26 "~14 % structural" verdict that
+  §26/§27 superseded.
+
+Scope limits (do not extrapolate). The 24 mm fixture family stagnates
+under EVERY boundary config (§25 — source/mesh-aligned residual, not
+boundary-driven); `msl` does not fix it and that queue item stays open.
+Panel geometries beyond shallow-air microstrip-like structures have not
+been individually swept.
+
+Verification (this commit): battery 355 passed + 2 deselected
+(`-m "not slow"`, DISPLAY=:99 via the MATLAB-bundled Xvfb at
+`~/.local/MATLAB/R2025b/sys/Xvfb/glnxa64/bin/Xvfb`, repo .venv);
+scoped ruff clean (`uvx ruff` 0.17.7 — ruff is a pyproject dev dep, no
+standalone binary on PATH); wx smoke PASS on host python3.14
+(SIPanel/PIPanel construct). Live plugin-dir UI files resynced in the
+same batch.
 
 ## Sources
 

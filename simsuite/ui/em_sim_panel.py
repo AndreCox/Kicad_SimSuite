@@ -522,8 +522,12 @@ class EMSimulationPanel(wx.Panel):
             wx.CallAfter(self._log, "Done. Install openEMS for full FDTD S-parameters.\n")
             return
 
-        # Full openEMS via subprocess script
-        cfg = OpenEMSConfig(fdtd_resolution=res, max_freq_ghz=freq_ghz)
+        # Full openEMS via subprocess script. boundary_style='msl' (audit
+        # §26/§27): the panel ground sits at z=0, where ground-face PML
+        # stagnates depth-independently; msl = PEC ground + MUR air
+        # (openEMS tutorial convention).
+        cfg = OpenEMSConfig(fdtd_resolution=res, max_freq_ghz=freq_ghz,
+                            boundary_style='msl')
         project = OpenEMSProject(cfg)
         project.set_stackup(stackup)
         bounds = self._board.board_bounds_mm()

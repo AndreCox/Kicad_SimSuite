@@ -208,7 +208,10 @@ class SIPanel(wx.Panel):
 
         freq_ghz = self._freq_ctrl.GetValue()
         res = self._res_ctrl.GetValue()
-        config = OpenEMSConfig(fdtd_resolution=res, max_freq_ghz=freq_ghz)
+        # msl (audit §26/§27): PEC ground face — panel ground is at z=0,
+        # where ground-face PML stagnates depth-independently.
+        config = OpenEMSConfig(fdtd_resolution=res, max_freq_ghz=freq_ghz,
+                               boundary_style='msl')
 
         stackup = build_stackup(self._board)
         if not stackup.layers:
@@ -358,7 +361,10 @@ class SIPanel(wx.Panel):
 
         freq_ghz = self._freq_ctrl.GetValue()
         res = self._res_ctrl.GetValue()
-        config = OpenEMSConfig(fdtd_resolution=res, max_freq_ghz=freq_ghz)
+        # msl (audit §26/§27): PEC ground face — panel ground is at z=0,
+        # where ground-face PML stagnates depth-independently.
+        config = OpenEMSConfig(fdtd_resolution=res, max_freq_ghz=freq_ghz,
+                               boundary_style='msl')
         stackup = build_stackup(self._board)
         project = OpenEMSProject(config)
         project.set_stackup(stackup)
